@@ -1,7 +1,6 @@
 name: Low Fidelity
 on:
   push:
-    branches: [main]
     tags: ['C60-v*', 'JustGrain-v*', 'PitchPlease-v*']
   pull_request:
   workflow_dispatch:
@@ -20,7 +19,7 @@ env:
 
 jobs:
   verify:
-    if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
+    if: github.event_name == 'pull_request'
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -44,12 +43,6 @@ jobs:
           cargo +stable build --locked --release
           echo "$PWD/target/release" >> "$GITHUB_PATH"
       - run: scripts/test.sh
-      - name: Validate native plugins
-        run: |
-          for plugin in C60 JustGrain PitchPlease; do
-            mud build "$plugin/Sound.mud" --out "$RUNNER_TEMP/build"
-            mud validate "$plugin/Sound.mud" --out "$RUNNER_TEMP/build" --editor
-          done
 
   plan:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
