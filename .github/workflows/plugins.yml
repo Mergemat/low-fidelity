@@ -61,6 +61,11 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           sha256sum -c SHA256SUMS
+          base="https://github.com/$GH_REPO/releases/download/$TAG"
+          notes="**[C60]($base/C60-macOS-arm64.zip)** · **[just grain]($base/JustGrain-macOS-arm64.zip)** · **[Pitch Please]($base/PitchPlease-macOS-arm64.zip)**
+
+          AU · VST3 · Standalone · macOS on Apple Silicon
+
+          Ad hoc signed, without Apple notarization."
           gh release create "$TAG" --verify-tag --title "Low Fidelity $TAG" \
-            --notes "Apple Silicon • AUv2, VST3 and standalone. Ad hoc signed, without Apple notarization. [Install instructions](https://github.com/$GH_REPO/blob/$TAG/INSTALL.md). The tag contains the MIT plugin sources. Native bundles include JUCE under AGPLv3. Matching MUD and JUCE sources are attached." \
-            --generate-notes *.zip *.tar.gz SHA256SUMS
+            --notes "$notes" *.zip *.tar.gz SHA256SUMS

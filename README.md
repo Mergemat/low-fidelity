@@ -1,14 +1,14 @@
 # Low Fidelity
 
-[Downloads](https://github.com/Mergemat/low-fidelity/releases) · [Installation](INSTALL.md) · [MUD](https://mud.omarov.sh)
+AU · VST3 · Standalone · macOS on Apple Silicon
 
-| Plugin | What it does |
-| --- | --- |
-| [C60](C60) | Cassette saturation with tape wear, wow, flutter and hiss |
-| [just grain](JustGrain) | A four-voice granular instrument with sample import and MIDI |
-| [Pitch Please](PitchPlease) | Vocal pitch correction with editable scales and MIDI targets |
+| Plugin | What it does | Download |
+| --- | --- | --- |
+| [C60](C60) | Cassette saturation with tape wear, wow, flutter and hiss | [ZIP](https://github.com/Mergemat/low-fidelity/releases/latest/download/C60-macOS-arm64.zip) |
+| [just grain](JustGrain) | A four-voice granular instrument with sample import and MIDI | [ZIP](https://github.com/Mergemat/low-fidelity/releases/latest/download/JustGrain-macOS-arm64.zip) |
+| [Pitch Please](PitchPlease) | Vocal pitch correction with editable scales and MIDI targets | [ZIP](https://github.com/Mergemat/low-fidelity/releases/latest/download/PitchPlease-macOS-arm64.zip) |
 
-[Grains](Grains) and [Spectrum](Spectrum) are smaller examples of live granulation and spectral processing.
+[All releases](https://github.com/Mergemat/low-fidelity/releases) · Ad hoc signed, without Apple notarization.
 
 ## Build
 

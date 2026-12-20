@@ -21,7 +21,7 @@ for name in C60 JustGrain PitchPlease; do
     codesign --verify --strict "$package/$bundle"
     lipo "$package/$bundle/Contents/MacOS/$name" -verify_arch arm64
   done
-  cp INSTALL.md LICENSE AGPL-3.0.txt "$package/"
+  cp LICENSE AGPL-3.0.txt "$package/"
   ditto -c -k --keepParent "$package" "$out/$name-macOS-arm64.zip"
   unzip -tq "$out/$name-macOS-arm64.zip"
 done
