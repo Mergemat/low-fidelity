@@ -1,3 +1,4 @@
+version = "0.1.2"
 vendor = "Low Fidelity"
 kind = "instrument"
 presets = "presets.json"

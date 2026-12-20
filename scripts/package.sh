@@ -1,28 +1,26 @@
 #!/bin/bash
-# Build into a new directory. Never mix products from two commits.
+# Local Mac build of a single plugin. CI packages every supported platform.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${1:?Pass a new output directory}"
+plugin="${1:?Pass a plugin name and a new output directory}"
+out="${2:?Pass a new output directory}"
+case "$plugin" in
+  C60|JustGrain|PitchPlease) ;;
+  *) echo "Unknown plugin: $plugin" >&2; exit 1 ;;
+esac
+entry="$plugin/Sound.mud"
+mud="${MUD_CLI:-mud}"
 mkdir "$out"
 out=$(cd "$out" && pwd)
-mud="${MUD_CLI:-mud}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-test "$(uname -m)" = arm64
-for name in C60 JustGrain PitchPlease; do
-  entry="$name/Sound.mud"
-  package="$work/$name"
-  mkdir "$package"
-  "$mud" build "$entry" --out "$work/build-$name"
-  "$mud" validate "$entry" --out "$work/build-$name" --save "$work/$name-validation.json"
-  for ext in component vst3 app; do
-    bundle="$name.$ext"
-    ditto "$work/build-$name/$bundle" "$package/$bundle"
-    codesign --verify --strict "$package/$bundle"
-    lipo "$package/$bundle/Contents/MacOS/$name" -verify_arch arm64
-  done
-  cp LICENSE AGPL-3.0.txt "$package/"
-  ditto -c -k --keepParent "$package" "$out/$name-macOS-arm64.zip"
-  unzip -tq "$out/$name-macOS-arm64.zip"
+"$mud" test "$entry" --quiet
+"$mud" build "$entry" --target macos-universal --out "$work/$plugin"
+for arch in arm64 x86_64; do
+  "$mud" validate "$entry" --arch "$arch" --editor --out "$work/$plugin" --save "$work/$arch.json"
 done
-(cd "$out" && shasum -a 256 *.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$work/$plugin/$plugin.component/Contents/Info.plist")
+cp LICENSE AGPL-3.0.txt "$work/$plugin/"
+archive="$plugin-$version-macos-universal.zip"
+ditto -c -k --keepParent "$work/$plugin" "$out/$archive"
+(cd "$out" && unzip -tq "$archive" && shasum -a 256 "$archive" > SHA256SUMS)
