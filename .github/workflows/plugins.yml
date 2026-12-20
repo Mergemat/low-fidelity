@@ -1,0 +1,66 @@
+name: Low Fidelity
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned MUD
+        run: |
+          curl --fail --silent --show-error --retry 3 https://mud.omarov.sh/MUD-CLI.zip -o "$RUNNER_TEMP/mud.zip"
+          echo "51fafeb2e8ce745a2372f72bf7746da112261e3eab1c9c29cff73b7677bfef5f  $RUNNER_TEMP/mud.zip" | shasum -a 256 -c -
+          ditto -xk "$RUNNER_TEMP/mud.zip" "$RUNNER_TEMP/sdk"
+          echo "$RUNNER_TEMP/sdk/MUD/bin" >> "$GITHUB_PATH"
+      - name: Test all five processors
+        run: scripts/test.sh
+      - name: Build and validate native products
+        if: github.event_name != 'pull_request'
+        run: scripts/package.sh dist
+      - name: Include the matching toolchain sources
+        if: github.event_name != 'pull_request'
+        run: |
+          curl -fsSL --retry 3 https://codeload.github.com/Mergemat/mud/tar.gz/1dfe6c7a3a76d03f5f7785cf7792c1749ece33a9 -o dist/MUD-source.tar.gz
+          tar -czf dist/JUCE-source.tar.gz -C "$HOME/Library/Caches/mud-lang/sdk" JUCE
+          cd dist
+          shasum -a 256 *.tar.gz >> SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: Low-Fidelity-macOS-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Low-Fidelity-macOS-arm64
+      - name: Publish verified bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "Low Fidelity $TAG" \
+            --notes "Apple Silicon • AUv2, VST3 and standalone. Ad hoc signed, without Apple notarization. [Install instructions](https://github.com/$GH_REPO/blob/$TAG/INSTALL.md). The tag contains the MIT plugin sources. Native bundles include JUCE under AGPLv3. Matching MUD and JUCE sources are attached." \
+            --generate-notes *.zip *.tar.gz SHA256SUMS
