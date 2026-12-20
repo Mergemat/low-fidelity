@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Install pinned MUD
         run: |
-          curl --fail --silent --show-error --retry 3 https://mud.omarov.sh/MUD-CLI.zip -o "$RUNNER_TEMP/mud.zip"
+          curl --fail --silent --show-error --retry 3 https://github.com/Mergemat/mud/releases/download/v0.2.0/MUD-CLI.zip -o "$RUNNER_TEMP/mud.zip"
           echo "51fafeb2e8ce745a2372f72bf7746da112261e3eab1c9c29cff73b7677bfef5f  $RUNNER_TEMP/mud.zip" | shasum -a 256 -c -
           ditto -xk "$RUNNER_TEMP/mud.zip" "$RUNNER_TEMP/sdk"
           echo "$RUNNER_TEMP/sdk/MUD/bin" >> "$GITHUB_PATH"
@@ -31,7 +31,7 @@ jobs:
       - name: Include the matching toolchain sources
         if: github.event_name != 'pull_request'
         run: |
-          curl -fsSL --retry 3 https://codeload.github.com/Mergemat/mud/tar.gz/1dfe6c7a3a76d03f5f7785cf7792c1749ece33a9 -o dist/MUD-source.tar.gz
+          curl -fsSL --retry 3 https://codeload.github.com/Mergemat/mud/tar.gz/3fb5b3c1b4ade8d7d1ffdf88d0b2aaab805af7e0 -o dist/MUD-source.tar.gz
           tar -czf dist/JUCE-source.tar.gz -C "$HOME/Library/Caches/mud-lang/sdk" JUCE
           cd dist
           shasum -a 256 *.tar.gz >> SHA256SUMS
