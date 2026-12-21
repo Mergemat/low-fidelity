@@ -50,5 +50,22 @@
       "perform": 1,
       "tracking": 58
     }
+  },
+  {
+    "name": "Soft steps",
+    "set": {
+      "glide": 5,
+      "tolerance": 14,
+      "transition": 55,
+      "humanize": 18
+    }
+  },
+  {
+    "name": "MIDI slides",
+    "set": {
+      "perform": 1,
+      "glide": 0,
+      "transition": 100
+    }
   }
 ]

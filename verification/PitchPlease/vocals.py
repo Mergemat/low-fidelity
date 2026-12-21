@@ -58,7 +58,10 @@ def compare_colour(source, output, sung):
 
 def dataset(root, held_out):
     names = (HERE / "clips.txt").read_text().splitlines()
-    subset = names[19:] if held_out else names[:19]
+    return read_clips(root, names[19:] if held_out else names[:19])
+
+
+def read_clips(root, subset):
     signals, frames, labels = [], [], []
     start = 0
     for name in subset:

@@ -1,0 +1,262 @@
+--- a/src/compiler/emit/stages.rs
++++ b/src/compiler/emit/stages.rs
+@@ -208,12 +208,106 @@
+     plan
+ }
+-
++
++// A shared pitch path must be independent of channel by construction.
++// Only input + other may consume raw samples. Starting at the first
++// asymmetric operation the original channel loop runs as usual. Reject
++// feedback across this split, even if a later assignment looks symmetric.
++fn shared_pitch_prefix(p: &Program) -> usize {
++    if !p.reads_other
++        || !p.stage_calls.is_empty()
++        || !p.functions.is_empty()
++        || p.sidechain
++        || p.uses_sample()
++        || !p.models.is_empty()
++        || p.phases != 0
++    {
++        return 0;
++    }
++    let private = |v: &Value| matches!(v.slot, Slot::Input | Slot::Other | Slot::Channel);
++    let split = p
++        .body
++        .iter()
++        .position(|i| match i {
++            Inst::Def(_, Op::Binary("+", a, b, _))
++                if matches!(
++                    (a.slot, b.slot),
++                    (Slot::Input, Slot::Other) | (Slot::Other, Slot::Input)
++                ) =>
++            {
++                false
++            }
++            Inst::Def(_, op) => operands(op).any(private),
++            Inst::Observe(_, v) | Inst::State(_, v) | Inst::Write(_, v) => private(v),
++            _ => true,
++        })
++        .unwrap_or(0);
++    let (shared, stereo) = p.body.split_at(split);
++    if !shared
++        .iter()
++        .any(|i| matches!(i, Inst::Def(_, Op::Math("pitchHz", _))))
++    {
++        return 0;
++    }
++    let mut states = BTreeSet::new();
++    for i in shared {
++        let mut record = |v: &Value| {
++            if let Slot::State(s) = v.slot {
++                states.insert(s);
++            }
++        };
++        match i {
++            Inst::Def(_, op) => operands(op).for_each(record),
++            Inst::State(s, v) => {
++                record(v);
++                states.insert(*s);
++            }
++            Inst::Write(_, v) | Inst::Observe(_, v) => record(v),
++            _ => return 0,
++        }
++    }
++    let overlaps = |v: &Value| matches!(v.slot, Slot::State(s) if states.contains(&s));
++    for i in stereo {
++        match i {
++            Inst::Def(_, Op::Read(..) | Op::Math("pitchConfidence", _)) => return 0,
++            Inst::Def(_, op) if !operands(op).any(overlaps) => (),
++            Inst::State(s, v) if !states.contains(s) && !overlaps(v) => (),
++            Inst::Observe(_, v) | Inst::Output(v) if !overlaps(v) => (),
++            _ => return 0,
++        }
++    }
++    split
++}
++
++fn emit_shared_pitch(out: &mut String, p: &Program, split: usize) {
++    out.push_str("            // Shared stereo pitch path\n            constexpr int c = 0;\n            [[maybe_unused]] const float in = x[0], other = x[1];\n            auto beforeShared = faults;\n");
++    for inst in &p.body[..split] {
++        match inst {
++            Inst::Def(v, _) if v.rate != Rate::Channel => continue,
++            Inst::Observe(i, v) => {
++                // Count faults in the shared DSP twice, but each tap write once.
++                out.push_str(
++                    "            if constexpr (Stereo && Trace) faults += faults - beforeShared;\n",
++                );
++                instruction(out, "            ", inst, p);
++                writeln!(out, "            if constexpr (Stereo && Trace) {{ if (tap == {i} && taps[1]) taps[1][frame] = {}; }}", guarded(*v)).unwrap();
++                out.push_str("            if constexpr (Stereo && Trace) beforeShared = faults;\n");
++            }
++            _ => instruction(out, "            ", inst, p),
++        }
++    }
++    out.push_str("            if constexpr (Stereo) faults += faults - beforeShared;\n");
++}
++
+ pub(super) fn frame(out: &mut String, p: &Program) {
+     let plan = segments(p);
+     out.push_str(
+         "            const float x[2] = {left[frame], Stereo ? right[frame] : left[frame]};\n",
+     );
+-    let mut body = p.body.iter();
++    let split = shared_pitch_prefix(p);
++    if split != 0 {
++        emit_shared_pitch(out, p, split);
++    }
++    let mut body = p.body[split..].iter();
+     let mut has_output = false;
+     for (index, segment) in plan.iter().enumerate() {
+         let call = p.stage_calls.get(index);
+--- a/src/compiler/pitch.inc
++++ b/src/compiler/pitch.inc
+@@ -2,12 +2,11 @@
+     // lags by one sample spreads work across callbacks, even for low voices.
+     struct PitchTracker {
+         static constexpr int mask=511, capacity=256;
+-        float ring[mask+1]{}, score[capacity]{};
++        float ring[2*(mask+1)]{}, score[capacity]{};
+         // Two sums per lag. Rebuild the sliding total every window so the
+         // error after a loud section cannot accumulate into later silence.
+-        struct Totals {
+-            double xy=0, energy=0, newXY=0, newEnergy=0;
+-        } sums[capacity]{};
++        double xy[capacity]{}, energy[capacity]{};
++        double newXY[capacity]{}, newEnergy[capacity]{};
+         int ptr=0, skip=0, decimate=1, length=1, count=0, since=0, hop=1, limit=0;
+         float rate=0, highpass=0, lowpass=0, dc=0, poles[4]{};
+         float hz=0, confidence=0;
+@@ -37,15 +36,18 @@
+             double slope=0, power=0, err=0, grad=0;
+             const int end=std::min(length,live-base-8);
+             if(end<9) return period;
++            // Both halves of the ring contain the same samples. The
++            // bound on base + length above keeps all reads contiguous.
++            const float* head=ring+ptr+mask+1;
+             for(int i=2;i<end;++i) {
+                 double delayed=0;
+                 for(int j=-3;j<=4;++j)
+-                    delayed+=weights[j+3]*ring[(ptr-i-base-j)&mask];
+-                double gradient=.5*(ring[(ptr-i-1)&mask]-ring[(ptr-i+1)&mask]);
+-                err+=ring[(ptr-i)&mask]-delayed;
++                    delayed+=weights[j+3]*head[-i-base-j];
++                double gradient=.5*(head[-i-1]-head[-i+1]);
++                err+=head[-i]-delayed;
+                 grad+=gradient;
+                 power+=gradient*gradient;
+-                slope+=gradient*(ring[(ptr-i)&mask]-delayed);
++                slope+=gradient*(head[-i]-delayed);
+             }
+             // Suppress the high-pass startup offset in a short overlap.
+             if(end<length){
+@@ -70,14 +72,13 @@
+                 }
+             }
+             for(int k=low-1;k<=high+1;++k) {
+-                const auto& t=sums[k];
+-                double power=t.energy;
++                double power=energy[k];
+                 const int overlap=std::min(live-k,length);
+                 if(attack && overlap<length) {
+                     if(overlap<std::max(18,2*k/5)) { score[k]=0; continue; }
+                     power-=suffix[length]-suffix[overlap];
+                 }
+-                score[k]=power>length*1.e-9 ? float(2*t.xy/power) : 0.f;
++                score[k]=power>length*1.e-9 ? float(2*xy[k]/power) : 0.f;
+             }
+             // A later lag has to explain substantially more of the signal
+             // to beat the fundamental. Keep continuity through weak partials.
+@@ -127,20 +128,24 @@
+             } else if(idle<1024) ++idle;
+             if(live<1024) ++live;
+             const auto old=ring[(ptr-length)&mask];
+-            ring[ptr]=x;
++            // Mirror the delay line so the lag sweep reads contiguous
++            // history across wrap. Keep the summation order per lag.
++            ring[ptr]=ring[ptr+mask+1]=x;
++            const float* now=ring+ptr+mask+1;
++            const float* history=now-length;
+             for (int k=1;k<=limit;++k) {
+-                const double y=ring[(ptr-k)&mask], past=ring[(ptr-length-k)&mask];
+-                const double xy=x*y, energy=double(x)*x+y*y;
+-                auto& t=sums[k];
+-                t.xy+=xy-old*past;
+-                t.energy+=energy-(double(old)*old+past*past);
+-                t.newXY+=xy; t.newEnergy+=energy;
++                const double y=now[-k], past=history[-k];
++                const double product=x*y, power=double(x)*x+y*y;
++                xy[k]+=product-old*past;
++                energy[k]+=power-(double(old)*old+past*past);
++                newXY[k]+=product;
++                newEnergy[k]+=power;
+             }
+             if (++count==length) {
+                 count=0;
+                 for (int k=1;k<=limit;++k) {
+-                    auto& t=sums[k];
+-                    t.xy=t.newXY; t.energy=t.newEnergy; t.newXY=t.newEnergy=0;
++                    xy[k]=newXY[k]; energy[k]=newEnergy[k];
++                    newXY[k]=newEnergy[k]=0;
+                 }
+             }
+             ptr=(ptr+1)&mask;
+--- a/src/compiler/notes.inc
++++ b/src/compiler/notes.inc
+@@ -12,6 +12,14 @@
+         };
+         const int base = int(std::min(127.f, std::max(0.f, first)) + .5f);
+         const float q = std::min(127.f, std::max(0.f, pitch));
++        // A permitted chromatic neighbour wins outright. The search
++        // below resolves ties upward, as round does for nonnegative q.
++        const int nearest = int(std::round(q));
++        const int pos = nearest - base;
++        if (pos >= 0 && pos < int(sizeof...(octaves)) * 12) {
++            const unsigned bits = unsigned(std::min(4095.f, std::max(0.f, masks[pos / 12])) + .5f);
++            if (bits & (1u << (pos % 12))) return float(nearest);
++        }
+         int below = -1;
+         for (int i = 0; i < int(sizeof...(octaves)); ++i) {
+             const int start = base + i * 12;
+--- a/src/compiler/tests.rs
++++ b/src/compiler/tests.rs
+@@ -1523,3 +1523,39 @@
+ "#,
+     );
+ }
++
++#[test]
++fn pitch_path_must_be_stereo_symmetric() {
++    let shared = |src: &str| {
++        compile_str(&patch(src))
++            .unwrap()
++            .header
++            .contains("Shared stereo pitch path")
++    };
++    let body = |signal: &str, rest: &str| {
++        format!("state z=0; process {{let f=pitchHz({signal},65Hz,900Hz); {rest} }}")
++    };
++    assert!(shared(&body(
++        "(input+other)*.5",
++        "observe hz=f; output=input+f/440Hz;"
++    )));
++    assert!(shared(&body(
++        "(other+input)*.5",
++        "z=input; output=z*f/440Hz;"
++    )));
++    for signal in ["input", "other", "input-other", "input+channel"] {
++        assert!(!shared(&body(signal, "output=other+f/440Hz;")));
++    }
++    assert!(!shared(&body(
++        "input+other+z",
++        "z=input; output=z*f/440Hz;"
++    )));
++    assert!(!shared(&body("input+other", "z=f/440Hz; output=input+z;")));
++    assert!(!shared(&body(
++        "input+other",
++        "let side=input-other; output=side*pitchConfidence();"
++    )));
++    assert!(!shared(
++        "buffer b=10ms; process {let f=pitchHz(read(b,1ms)+(input+other),65Hz,900Hz); write(b,input); output=f/440Hz;}"
++    ));
++}

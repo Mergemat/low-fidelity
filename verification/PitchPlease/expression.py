@@ -32,7 +32,7 @@ def centred(folder, rate):
     assert max(errors) < -85, errors
 
 
-def vibrato(folder, rate):
+def vibrato(folder, rate, glide):
     # Hold one key even if a modulation repeatedly crosses a semitone boundary.
     t = np.arange(rate * 2) / rate
     cases = [
@@ -51,8 +51,9 @@ def vibrato(folder, rate):
         f = 220 * 2 ** ((centre + depth * np.sin(2 * np.pi * t * 5.5 + 0.5)) / 12)
         signals.append(0.35 * np.sin(np.cumsum(f) * 2 * np.pi / rate))
     x = stereo(np.concatenate(signals))
-    keys = render(folder, rate, x, "--tap", "selected")[:, 0]
-    y = render(folder, rate, x)[:, 0]
+    args = ("--set", f"glide={glide}")
+    keys = render(folder, rate, x, *args, "--tap", "selected")[:, 0]
+    y = render(folder, rate, x, *args)[:, 0]
     errors, depths = [], []
     for i, (centre, depth) in enumerate(cases):
         begin = 2 * rate * i
@@ -67,7 +68,7 @@ def vibrato(folder, rate):
         errors.append(abs(np.mean(notes) - target) * 100)
         depths.append(np.std(notes) * np.sqrt(2) / depth)
     print(
-        f"{rate} Hz, {len(cases)} vibratos, no key flips, worst centre error "
+        f"{rate} Hz, {glide} ms, {len(cases)} vibratos, no key flips, worst centre error "
         f"{max(errors):.2f} cents, depth {min(depths):.2f}–{max(depths):.2f} of input"
     )
     assert max(errors) < 6 and min(depths) > 0.75 and max(depths) < 1.18
@@ -117,6 +118,7 @@ if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         for sample_rate in (44100, 48000, 96000):
             centred(directory, sample_rate)
-            vibrato(directory, sample_rate)
+            vibrato(directory, sample_rate, 20)
+            vibrato(directory, sample_rate, 32)
             scoop(directory, sample_rate)
             trills(directory, sample_rate)

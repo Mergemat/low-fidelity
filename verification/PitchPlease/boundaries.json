@@ -1,0 +1,16 @@
+[
+  {"type":"down","at":0.10,"x":344,"y":320},
+  {"type":"move","at":0.16,"x":425,"y":320},
+  {"type":"move","at":0.22,"x":475,"y":320},
+  {"type":"up","at":0.25,"x":475,"y":320},
+  {"type":"expect","at":0.28,"id":"tolerance","value":40},
+  {"type":"down","at":0.32,"x":705,"y":320},
+  {"type":"move","at":0.37,"x":768,"y":320},
+  {"type":"move","at":0.42,"x":828,"y":320},
+  {"type":"up","at":0.45,"x":828,"y":320},
+  {"type":"expect","at":0.49,"id":"transition","value":160},
+  {"type":"set","at":0.55,"id":"tolerance","value":12},
+  {"type":"set","at":0.55,"id":"transition","value":75},
+  {"type":"expect","at":0.59,"id":"tolerance","value":12},
+  {"type":"expect","at":0.59,"id":"transition","value":75}
+]

@@ -73,5 +73,38 @@
     "name": "Low voice selection ignores a clear high note",
     "signal": "sine", "freq": 432, "seconds": 1, "set": ["range=Low"], "tap": "current",
     "windows": [{"start": 0.5, "end": 1, "expect": {"peak": [0, 0]}}]
+  },
+  {
+    "name": "Tolerance holds a 60-cent lean then releases at a semitone",
+    "signal": "sine", "freq": 440, "seconds": 2, "rate": 48000, "block": 64,
+    "set": ["glide=0", "tolerance=25"], "tap": "selected",
+    "at": ["0.5:reference=425", "1.2:reference=415"],
+    "windows": [
+      {"start": 0.8, "end": 1.1, "expect": {"rms": [69, 69]}},
+      {"start": 1.5, "end": 1.9, "expect": {"rms": [70, 70]}}
+    ]
+  },
+  {
+    "name": "Releasing tolerance follows the next key on a held voice",
+    "signal": "sine", "freq": 440, "seconds": 2, "rate": 48000,
+    "set": ["glide=0", "tolerance=25"],
+    "at": ["0.5:reference=425", "1.2:tolerance=0"],
+    "windows": [
+      {"start": 0.75, "end": 1.15, "bands": [{"hz": [422, 428], "outside_db": [-300, -30]}]},
+      {"start": 1.5, "end": 1.9, "bands": [{"hz": [447, 453], "outside_db": [-300, -30]}]}
+    ]
+  },
+  {
+    "name": "MIDI transition eases both directions with zero retune",
+    "signal": "sine", "freq": 440, "seconds": 1.5, "rate": 48000, "block": 97,
+    "set": ["glide=0", "perform=On", "transition=100"], "tap": "cents",
+    "at": ["0:@note69=100", "0.5:@note71=100", "1:@note68=100"],
+    "windows": [
+      {"start": 0.505, "end": 0.515, "expect": {"rms": [4, 9]}},
+      {"start": 0.545, "end": 0.555, "expect": {"rms": [98, 102]}},
+      {"start": 0.61, "end": 0.9, "expect": {"rms": [199, 201]}},
+      {"start": 1.045, "end": 1.055, "expect": {"rms": [49, 54]}},
+      {"start": 1.11, "end": 1.4, "expect": {"rms": [99, 101]}}
+    ]
   }
 ]

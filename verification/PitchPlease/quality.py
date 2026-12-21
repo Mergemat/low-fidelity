@@ -141,8 +141,46 @@ def check_vowel_splices(folder, rate):
         assert np.std(clean - voice) > .01, "Correction was bypassed"
 
 
+def harmonic_probes(rate):
+    # Equal-tempered targets with deliberately non-integer sample periods.
+    # Project the wet signal onto each expected harmonic. A good sine fit
+    # alone misses the darkening of the upper partials during a bend.
+    keys = np.array([45, 52, 57, 64, 69, 76])
+    targets = 440 * 2**((keys - 69) / 12)
+    offsets = np.array([44, -43, 35, -36, 41, -28])
+    partial = np.arange(1, 12)[:, None]
+    levels = .09 * np.array([1, .7, .4, .6, .25, .15, .30, .24, .16, .12, .11])
+    t = np.arange(rate) / rate
+    tones = []
+    for f in targets * 2**(offsets / 1200):
+        phase = 2 * np.pi * f * t
+        tones.append(levels @ np.sin(partial * phase + partial**2))
+    return np.concatenate(tones), targets, levels
+
+
+def harmonic_errors(wet, rate, frequencies, levels):
+    partial = np.arange(1, len(levels) + 1)[:, None]
+    t = np.arange(rate) / rate
+    window = np.hanning(rate // 2)
+    errors = []
+    for y, f in zip(wet.reshape(len(frequencies), rate), frequencies):
+        basis = np.exp(2j * np.pi * partial * f * t[rate // 2:])
+        amplitudes = 2 * abs(basis @ (y[rate // 2:] * window)) / window.sum()
+        errors.extend(abs(20 * np.log10(amplitudes / levels)))
+    return np.asarray(errors)
+
+
+def check_partials(folder, rate):
+    x, targets, levels = harmonic_probes(rate)
+    wet = render(folder, rate, np.column_stack([x, x]), "--set", "glide=0")[:, 0]
+    errors = harmonic_errors(wet, rate, targets, levels)
+    print(f"11 partials, worst level error {max(errors):.3f} dB")
+    assert max(errors) < .25
+
+
 def run_suite(folder,rate):
     print(f"{rate} Hz")
+    check_partials(folder,rate)
     check_vowel_splices(folder, rate)
     check_false_attacks(folder,rate)
     check_sibilance(folder,rate)

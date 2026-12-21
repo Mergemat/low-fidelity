@@ -10,6 +10,9 @@ Three open-source audio plugins built with [MUD](https://mud.omarov.sh/).
 
 **VST3 and standalone** on macOS (Apple Silicon and Intel), Windows x64 and Linux (x64 and ARM64). **Audio Units** on macOS. Mac builds are ad hoc signed and unnotarized.
 
+For Pitch Please, see the [current measurements](verification/PitchPlease/arrival.md)
+and the [tuning guide and listening tests](verification/PitchPlease/results.md).
+
 ## Build
 
 Use [MUD 0.4.1 or newer](https://github.com/Mergemat/mud#download-mud) with the [native build tools](https://github.com/Mergemat/mud/blob/main/docs/PORTABLE.md) for your OS. Run from the repository root.
@@ -21,6 +24,11 @@ mud validate PitchPlease/Sound.mud --editor
 ```
 
 Products land in `dist/`. For a universal Mac archive run `scripts/package.sh PitchPlease out` on Apple Silicon with Rosetta.
+
+For the [optimized Pitch Please build](verification/PitchPlease/README.md#optimized-stereo-build),
+run `scripts/package-pitch.sh ../mud out/pitch-fast` with a local MUD checkout.
+This optional build shares the pitch calculation across channels. The ordinary
+build and release workflow use the stock compiler.
 
 ## Releases
 

@@ -10,7 +10,7 @@ from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.signal import find_peaks, resample_poly
 
 
-def scan(source, plugin):
+def scan(source, plugin, hard=False):
     clips = []
     for path in sorted(source.rglob("*_row_vibrato.wav")):
         if path.name.startswith("."):
@@ -23,8 +23,10 @@ def scan(source, plugin):
     x = np.concatenate(clips)
     effect = load_plugin(str(plugin.resolve()))
     effect.root = "C"
-    effect.scale = "Major"
-    effect.parameters["glide_ms"].raw_value = 20 / 180
+    effect.scale = "Chromatic" if hard else "Major"
+    ms = 0 if hard else 20
+    effect.parameters["glide_ms"].raw_value = ms / 180
+    assert abs(effect.glide_ms - ms) < .001
     y = effect(np.stack([x, x]), 48000, buffer_size=64)[0]
     assert np.isfinite(y).all() and np.std(y - x) > 0.001
 
@@ -37,7 +39,7 @@ def scan(source, plugin):
     wet = edges(y)
     prominence = wet / (0.00025 + neighbourhood + 6 * uniform_filter1d(wet, 301))
     spikes, _ = find_peaks(prominence, distance=1000, height=1.2)
-    print(f"{len(clips)} files, {len(spikes)} candidate clicks")
+    print(f"{effect.scale}, {ms} ms, {len(clips)} files, {len(spikes)} candidate clicks")
     assert not len(spikes), np.round(spikes[:10] / 48000, 6)
 
 
@@ -45,5 +47,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("plugin", type=Path)
+    parser.add_argument("--hard", action="store_true", help="Test 0 ms in Chromatic instead of 20 ms in C major")
     args = parser.parse_args()
-    scan(args.source, args.plugin)
+    scan(args.source, args.plugin, args.hard)

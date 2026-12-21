@@ -253,6 +253,23 @@ function Trim({x,y,title,p}: {x:number;y:number;title:string;p:Param}){
         <Value x={57} y={29} width={108} height={23} color="#eff2ff" fontSize={17} weight={600} bind={p} decimals={1}/>
     </Knob>
 }
+function travelBar(c: Canvas2D){
+    const x=5+(c.width-10)*c.normalized(c.param);
+    c.color(.24,.26,.35,1);
+    c.beginPath(); c.roundRect(5,17,c.width-10,3,1.5); c.fill();
+    c.color(.63,.71,1,1);
+    c.fillRect(5,17,x-5,3);
+    c.beginPath(); c.circle(x,18.5,4.5); c.fill();
+}
+function Boundary({x,title,p}: {x:number;title:string;p:Param}){
+    return <Box x={x} y={301} width={290} height={37}>
+        <Text width={86} height={37} color="#d1d6e8" fontSize={15}>{title}</Text>
+        <Slider x={86} width={133} height={37} bind={p}>
+            <Canvas width={133} height={37} bind={p} onDraw={travelBar}/>
+        </Slider>
+        <Value x={228} width={62} height={37} color="#c5d1ff" weight={600} fontSize={15} bind={p} decimals={0}/>
+    </Box>
+}
 function switchPlate(c: Canvas2D){
     const v=c.get(c.param);
     c.color(.23+.39*v,.25+.46*v,.34+.66*v,1);
@@ -320,6 +337,9 @@ export default function View(){
             <Canvas y={-3} width={50} height={50} bind={params.link} onDraw={switchPlate}/>
             <Text x={53} width={112} height={43} fontSize={15} color="#d1d6e8">Link octaves</Text>
         </Toggle>
+        <Boundary x={248} title="Tolerance" p={params.tolerance}/>
+        <Text x={500} y={301} width={44} height={37} color="#acb4d2" fontSize={14}>cents</Text>
+        <Boundary x={594} title="Transition" p={params.transition}/>
         <Canvas x={967} y={301} width={96} height={39} label="Reset notes" onDraw={resetLabel} onPointerDown={resetNotes}/>
         <Canvas x={21} y={341} width={1038} height={95} onFrame={buildMask} onDraw={scaleKeys} onPointerDown={edit} label="Tuning targets C1 to B6" source={analysis.target}/>
         <Shader x={13} y={468} width={688} height={112} src="Dials.wgsl" fps={60} scale={1} fill="#0d0d10"/>
