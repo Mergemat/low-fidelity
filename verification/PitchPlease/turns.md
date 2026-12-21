@@ -77,7 +77,7 @@ the vowel A scales shared by [VocalSet](https://zenodo.org/records/1193957)
 and [Annotated VocalSet](https://zenodo.org/records/7061507). Before
 measuring pitch, we excluded three m9 takes whose annotation times were
 twice the audio duration. The remaining 53 recordings from 19 singers
-contained 901 notes. The [test](scales.py) used the middle half of each
+contained 901 notes. The test used the middle half of each
 of the 881 notes long enough for five observations. No notes were lost.
 Each note counts once. A chromatic tuner cannot know the written score.
 
@@ -107,7 +107,7 @@ single vowel and a narrow repertoire.
 
 ## Brief turns and real steps
 
-The [paired test](steps.py) specifies a short excursion beyond the
+The paired test specifies a short excursion beyond the
 midpoint, then a genuine one-semitone step. Each of 72 cases contributes
 16 frames to each window. A musician could intend a different ornament.
 The arrival clock starts at the beginning of a 15 ms slide and requires
@@ -176,7 +176,7 @@ Latency and Modern Live. [Antares](https://help.antarestech.com/hc/en-us/article
 lists Low Latency as the configuration for Classic. Modern also has a
 separate Low Latency setting. That setting measured 112 samples in the
 [earlier comparison](results.md). PitchPlease used Auto range and
-AutoTune used Alto/Tenor. The [JUCE host](host_bench.py) ran stereo
+AutoTune used Alto/Tenor. The [JUCE host](host/main.cpp) ran stereo
 VST3 at 48 kHz and 64 samples on an Apple M5 Pro. An impulse confirmed
 each plugin's reported delay.
 
@@ -251,10 +251,9 @@ the worst partial level error was 0.093 dB for PitchPlease, 0.035 dB
 for Classic and 6.394 dB for Modern Live. This test measures changes
 in partial levels and cannot establish a preference for vocal colour.
 
-## Build and reproduction
+## Build and validation
 
-The [verification guide](README.md) lists the commands, inputs and
-assumptions. All 66 MUD checks passed. The stock and optimized kernels
+The [verification guide](README.md) covers current checks and historical methods. All 66 MUD checks passed. The stock and optimized kernels
 gave bit-identical audio and taps over 3,828,236 frames. Both the VST3
 and AU passed validation on arm64 and on x86_64 through Rosetta.
 The VST3, AU and standalone app passed strict local signature checks.

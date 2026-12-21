@@ -125,26 +125,12 @@ scale exercise, PitchPlease reached 802 centres within 15 cents, versus
 21 previously close scale notes by over 50 cents or lost them, versus 19
 previous, 15 Classic and 11 Modern.
 
-## Reproduce
+## Measurement protocol
 
-Run from the repository root with the Python dependencies listed in the
-[verification guide](README.md). Use current and previous plugins in
-different directories. Point SONGS at VocalSet FULL, ANNOTATIONS at the
-annotated CSV, and CLASSIC_AND_MODERN at the AutoTune Advanced VST3.
-The render script saves per-note measurements only. Each row is absolute
-centre error in cents, arrival in milliseconds (NaN for an ineligible
-change), jump count, in-tolerance body fraction and score onset in seconds.
-
-```sh
-V=verification/PitchPlease
-python3 "$V/note_choice.py"
-python3 "$V/steps.py" "$CURRENT" --baseline "$PREVIOUS" --check \
-  --antares "$CLASSIC_AND_MODERN" --reference-mode classic-low
-python3 "$V/phrases.py" "$SONGS" "$ANNOTATIONS" "$CURRENT" \
-  --baseline "$PREVIOUS" --antares "$CLASSIC_AND_MODERN" --out /tmp/sung-notes
-python3 "$V/phrase_summary.py" /tmp/sung-notes
-python3 "$V/phrase_summary.py" /tmp/sung-notes --songs dona caro
-```
+The sung-note study used VocalSet FULL and its annotated scores. Each row
+recorded absolute centre error in cents, arrival in milliseconds when eligible,
+jump count, in-tolerance body fraction and score onset in seconds.
+See the [verification guide](README.md) for the current tests.
 
 The synthetic choice test uses three roots, major and natural minor,
 and a steadily sharp or flat input. It checks the ambiguous note, the

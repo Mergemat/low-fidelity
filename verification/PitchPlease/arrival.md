@@ -143,29 +143,12 @@ PitchPlease retained 85.33% of returning-bend frames within 15 cents,
 versus 85.50% previous and 74.65% for both reference modes. There were
 116 large errors, versus 136 previous, 241 Classic and 238 Modern.
 
-## Reproduction
+## Measurement protocol
 
-Use the [Python dependencies and benchmark host](README.md). Set
-CURRENT to the VST3 in this archive, PREVIOUS to the VST3 from the
-[songs build](songs.md) and REF to the installed AutoTune Advanced VST3.
-SONGS is VocalSet FULL and ANNOTATIONS is the extended 1 CSV. Use separate
-directories for each plugin. The following writes measurement files to
-a new temporary directory.
-
-```sh
-V=verification/PitchPlease
-M=$(mktemp -d)
-python3 "$V/note_choice.py"
-python3 "$V/steps.py" "$CURRENT" --baseline "$PREVIOUS" --check \
-  --antares "$REF" --reference-mode classic-low
-python3 "$V/isolated.py" "$CURRENT" --baseline "$PREVIOUS" --antares "$REF" --out "$M/C.npz"
-python3 "$V/isolated.py" "$CURRENT" --baseline "$PREVIOUS" --antares "$REF" --validation --out "$M/D.npz"
-python3 "$V/isolated.py" "$CURRENT" --baseline "$PREVIOUS" --antares "$REF" --fresh --out "$M/F.npz"
-python3 "$V/isolated_summary.py" "$M/C.npz" "$M/D.npz" "$M/F.npz" --check
-python3 "$V/phrases.py" "$SONGS" "$ANNOTATIONS" "$CURRENT" --baseline "$PREVIOUS" \
-  --antares "$REF" --out "$M/results"
-python3 "$V/phrase_summary.py" "$M/results"
-```
+The comparison used the previous [songs build](songs.md) and AutoTune Advanced
+in Classic Low mode. The sung material came from VocalSet FULL with the
+extended 1 annotations. See the [verification guide](README.md) for the
+current tests and the native host.
 
 The isolated arrays contain arrival times in milliseconds. Each label
 records slide onset in seconds, starting key, destination key and duration

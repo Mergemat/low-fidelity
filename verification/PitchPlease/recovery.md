@@ -42,7 +42,7 @@ measured windows at 44.1, 48 and 96 kHz. The worst centre error was
 
 ## Shifted recordings
 
-The [test](detune.py) selected steady passages from [MIR-1K](https://zenodo.org/records/3532216)
+The test selected steady passages from [MIR-1K](https://zenodo.org/records/3532216)
 using the original audio and labels. It shifted 5,385 eligible positions
 30.11 cents in each direction by changing playback speed. These are
 correlated observations. The 506 clips cover 18 singers and 107
@@ -188,7 +188,7 @@ at 0 ms. With both at 0 ms, PitchPlease led by 1.97 points (+0.76 to
 +3.24) but had 31 more errors above 50 cents. The response comparison
 was exploratory and used the same recordings, with no new tuning.
 
-On the [36-note melody](melody.py), each VST3 got the same warm-up
+On the 36-note melody, each VST3 got the same warm-up
 before the sung line. The source regression test above starts cold.
 The table scores the central 300 ms of each note. Centre error uses
 the absolute mean error of each note. Contour change measures the

@@ -20,7 +20,7 @@ The [previous candidate](recovery.md) added faster recovery near 20 ms.
 That setting gave identical pitch estimates before and after this change
 on all 10,770 shifted observations, including matching missing values.
 The default remains 32 ms. See the [research and listening guide](results.md)
-and [reproduction commands](README.md).
+and [verification guide](README.md).
 
 The local universal archive uses the [optimized MUD 0.3.5 build](README.md#optimized-stereo-build).
 The patch applies in a separate checkout. The installed compiler is
@@ -31,7 +31,7 @@ archive by its SHA-256 digest
 
 ## Shifted steady passages
 
-The [test](detune.py) moved short, stable [vocal passages](https://zenodo.org/records/3532216) 30.11 cents
+The test moved short, stable [vocal passages](https://zenodo.org/records/3532216) 30.11 cents
 in both directions. It measured the return to the original key on the
 same frames across products. The clips had been used to diagnose the
 0 ms problem, so these are repeat measurements. The 506 files contain
@@ -60,7 +60,7 @@ pitch recovery. They cannot establish listening preference.
 
 ## Notes on unshifted performances
 
-The [vocadito test](vocadito.py) used 1,259 intervals with two agreeing
+The vocadito test used 1,259 intervals with two agreeing
 transcriptions from 40 takes by 29 singers. A displacement means a dry
 note centre within half a semitone of the annotated target moved outside
 that range. The transcriptions approximate the singer's intention.
@@ -155,7 +155,7 @@ No audio interface, DAW or competing effects were connected.
 
 ## Short turns and genuine steps
 
-After fixing the candidate, I added [72 new synthetic pairs](steps.py).
+After fixing the candidate, I added 72 new synthetic pairs.
 A brief pitch excursion is scored against the original key. A later
 sustained change is scored against the next key. This is a test of
 one intended phrasing. An ornament could legitimately be a new note.

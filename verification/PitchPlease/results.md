@@ -91,15 +91,14 @@ changes on the stock compiler.
 This earlier comparison used the stock compiler. It tested changes to
 the strength and timing of correction near a chromatic boundary. The
 detector, target selection, MIDI mapping and pitch shifter were unchanged
-from the previous local build. Test commands and data requirements are
-in the [verification guide](README.md).
+from the previous local build. See the [verification guide](README.md) for current checks and historical methods.
 
 All three plugins used chromatic tuning at 20 ms Retune, stereo 48 kHz and
 64 frames per callback. PitchPlease used Auto range. The installed AutoTune
 Advanced 1.0.0.725 used Live, Modern and Alto/Tenor. Matching knob values
 does not match their response curves. The default PitchPlease preset still
 uses 32 ms. “Previous” means the local build immediately before the boundary
-change. The benchmark scripts call this build Previous or Baseline.
+change. Some tables label this build Baseline.
 
 | Measurement | Previous | PitchPlease | AutoTune Advanced |
 | --- | ---: | ---: | ---: |
@@ -141,7 +140,7 @@ response.
 ## Pitch recovery on recordings
 
 The [MIR-1K recordings](https://zenodo.org/records/3532216) have vocal
-pitch labels. The [detuning test](detune.py) selects steady passages using
+pitch labels. The detuning test selects steady passages using
 only the original audio and labels. It plays each clip 30.11 cents flat
 and sharp and measures the output against the original key at matching
 times. Varispeed also changes duration and timbre. Overlapping measurements
@@ -194,7 +193,7 @@ off the pitch meter. Excluding dry estimates six or more semitones from
 the annotation left 1,227 intervals and a mean paired change of −2.26
 cents (−2.93 to −1.63). The displaced count remained 28.
 
-A new [boundary test](check.py) returns to a note after crossing the
+A new boundary test returns to a note after crossing the
 midpoint twice. Across 24 synthetic cases the worst excursion fell from
 78.68 to 44.62 cents. The median time after returning to stay within 15
 cents rose from 0 to 13.58 ms and the worst time rose from 36.08 to
@@ -212,7 +211,7 @@ takes found no candidate isolated clicks at 20 ms in C major.
 
 ## Stock build timing and sound quality
 
-The [JUCE host](host_bench.py) measured the unzipped VST3 on an Apple M5
+The [JUCE host](host/main.cpp) measured the unzipped VST3 on an Apple M5
 Pro. It ran six 40-second passes per plugin, reversing the order on each
 pass. Each timing figure is the median of that statistic across runs.
 The mean time per callback changed by only 0.21 µs versus the previous

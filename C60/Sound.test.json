@@ -1,5 +1,19 @@
 [
   {
+    "name": "No input or hiss leaves the tape silent",
+    "signal": "silence", "seconds": 1, "expect": {"peak": [0, 0]}
+  },
+  {
+    "name": "Hiss has the expected level and independent stereo channels",
+    "signal": "silence", "seconds": 2, "rate": 48000, "set": ["hiss=50"],
+    "windows": [{"start": 0.5, "end": 2, "expect": {"rms_dbfs": [-61, -57], "correlation": [-0.04, 0.04]}}]
+  },
+  {
+    "name": "The tape transport stays linked across channels",
+    "signal": "sine", "freq": 3150, "amp": 0.251189, "rate": 44100, "seconds": 2,
+    "expect": {"side_peak": [0, 0], "mid_rms": [0.01, 1]}
+  },
+  {
     "name": "Default cassette adds harmonics and transport sidebands",
     "signal": "sine", "freq": 750, "amp": 0.5, "seconds": 0.5, "rate": 48000, "align": true,
     "windows": [
