@@ -16,5 +16,12 @@
         {"hz": [725, 775], "outside_db": [-300, -90]}
       ]}
     ]
+  },
+  {
+    "name": "Line stage holds headroom with maximum trim and fast transport changes",
+    "signal": "noise", "amp": 0.6, "seconds": 1, "rate": 96000,
+    "set": ["drive=0", "trim=6", "mix=0", "bias=0.6", "wear=0", "wow=100", "flutter=0", "hiss=100"],
+    "at": ["0.333:drive=30", "0.333:trim=-24", "0.333:mix=1", "0.333:bias=-0.6", "0.333:wear=100", "0.333:wow=0", "0.333:flutter=100", "0.333:hiss=0"],
+    "expect": {"peak": [0.6, 0.99], "true_peak_channels.0": [0.6, 1.0]}
   }
 ]

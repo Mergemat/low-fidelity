@@ -96,6 +96,12 @@ plugin C60 "Sltt" {
         whiteLow = lerp(whiteLow,white,1-exp(-tau*1830Hz/samplerate));
         whiteHigh = lerp(whiteHigh,white-.39*whiteLow+3.6*motor,1-exp(-tau*14400Hz/samplerate));
         let noise = whiteHigh*.039*(hiss/100)*(hiss/100)*sqrt(samplerate/192000Hz);
-        output = (played+noise*mix)*gain(trim);
+        // Round hot peaks after trim at 4x, before the reconstruction filter.
+        // Unit slope at the knee. Dry playback at unity or below stays linear.
+        let line = (played+noise*mix)*gain(trim);
+        let excess = max(0,abs(line)-.5);
+        let rounded = min(.5,abs(line))+.12*tanh(excess/.12);
+        let engage = clamp(10*mix+max(0,trim/1dB),0,1);
+        output = lerp(line,select(line<0,-rounded,rounded),engage);
     }
 }
