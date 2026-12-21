@@ -6,7 +6,7 @@ Three open-source audio plugins built with [MUD](https://mud.omarov.sh/).
 | --- | --- | --- |
 | [C60](C60) | Cassette saturation with tape wear, wow, flutter and hiss | [C60 0.1.4](https://github.com/Mergemat/low-fidelity/releases/tag/C60-v0.1.4) |
 | [just grain](JustGrain) | Four-voice granular synth with sample import and MIDI | [just grain 0.1.4](https://github.com/Mergemat/low-fidelity/releases/tag/JustGrain-v0.1.4) |
-| [Pitch Please](PitchPlease) | Vocal pitch correction with editable scales and MIDI targets | [Pitch Please 0.1.2](https://github.com/Mergemat/low-fidelity/releases/tag/PitchPlease-v0.1.2) |
+| [Pitch Please](PitchPlease) | Vocal pitch correction with editable scales and MIDI targets | [Pitch Please 0.1.3](https://github.com/Mergemat/low-fidelity/releases/tag/PitchPlease-v0.1.3) |
 
 **VST3 and standalone** on macOS (Apple Silicon and Intel), Windows x64 and Linux (x64 and ARM64). **Audio Units** on macOS. Mac builds are ad hoc signed and unnotarized.
 
