@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  MUD_REF: 47c00326a62e15cab545cdedfc58909dfa83e4ca
+  MUD_REF: d98d8d4c89cc54f1109d54616968d2e6792caf93
 
 jobs:
   verify:
@@ -71,7 +71,7 @@ jobs:
 
   native:
     needs: plan
-    uses: Mergemat/mud/.github/workflows/desktop.yml@47c00326a62e15cab545cdedfc58909dfa83e4ca
+    uses: Mergemat/mud/.github/workflows/desktop.yml@d98d8d4c89cc54f1109d54616968d2e6792caf93
     with:
       source: ${{ needs.plan.outputs.plugin }}/Sound.mud
       commit: ${{ github.sha }}
