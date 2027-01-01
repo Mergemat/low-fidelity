@@ -14,6 +14,7 @@ jobs:
     outputs:
       title: ${{ steps.select.outputs.title }}
       sdk: ${{ steps.select.outputs.sdk }}
+      mud_version: ${{ steps.select.outputs.mud_version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,6 +26,7 @@ jobs:
         run: |
           source scripts/sdk/versions.sh
           echo "sdk=$MUD_REV" >> "$GITHUB_OUTPUT"
+          echo "mud_version=$MUD_VERSION" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             bash scripts/release.sh plan "$TAG" >> "$GITHUB_OUTPUT"
           fi
@@ -43,46 +45,43 @@ jobs:
     timeout-minutes: 50
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 3
-      MUD_SOURCE: sdk
-      BLOOD_VERSION: 0.0.21
+      MUD_VERSION: ${{ needs.plan.outputs.mud_version }}
     steps:
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Mergemat/mud
-          ref: ${{ needs.plan.outputs.sdk }}
-          fetch-depth: 0
-          path: sdk
-          persist-credentials: false
-      - name: Install Blood
+      - name: Install MUD kit
         if: runner.os != 'Windows'
         run: |
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 3 "https://github.com/Mergemat/mud/releases/download/v${MUD_VERSION}/install.sh" -o "$RUNNER_TEMP/mud-install.sh"
+          sh "$RUNNER_TEMP/mud-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           if [[ "$RUNNER_OS" == macOS ]]; then
             echo MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
             command -v ninja || brew install ninja
           fi
-      - name: Install Windows toolchain
+      - name: Install Windows MUD kit and Vulkan loader
         if: runner.os == 'Windows'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $v = $env:BLOOD_VERSION
-          $name = "blood-$v-windows-x86_64.zip"
-          $zip = "$env:RUNNER_TEMP\blood.zip"
-          $release = gh api "repos/anomalyco/blood/releases/tags/v$v" | ConvertFrom-Json
-          $asset = $release.assets | Where-Object name -eq $name
-          curl.exe -fsSL --retry 3 $asset.browser_download_url -o $zip
-          if ("sha256:" + (Get-FileHash $zip).Hash -ne $asset.digest) { throw "Blood archive digest mismatch" }
-          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
-          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+          $base = "https://github.com/Mergemat/mud/releases/download/v$env:MUD_VERSION"
+          $zip = "$env:RUNNER_TEMP\MUD-CLI-windows-x64.zip"
+          $sums = "$env:RUNNER_TEMP\SHA256SUMS"
+          curl.exe -fsSL --retry 3 "$base/MUD-CLI-windows-x64.zip" -o $zip
+          curl.exe -fsSL --retry 3 "$base/SHA256SUMS" -o $sums
+          $expected = (Select-String -Path $sums -Pattern 'MUD-CLI-windows-x64\.zip$' | ForEach-Object { ($_ -split '\s+')[0] })
+          if (-not $expected -or (Get-FileHash $zip).Hash.ToLower() -ne $expected.ToLower()) {
+            throw "MUD Windows kit checksum mismatch"
+          }
+          Expand-Archive $zip "$env:RUNNER_TEMP\mud-kit"
+          $root = "$env:RUNNER_TEMP\mud-kit\MUD"
+          "MUD_ROOT=$root" >> $env:GITHUB_ENV
+          "BLOOD_BIN=$root\toolchain\bin\blood.exe" >> $env:GITHUB_ENV
+          "MUD_CLI=$root\libexec\mud.exe" >> $env:GITHUB_ENV
+          "MUD_CACHE_DIR=$env:RUNNER_TEMP\mud-cache" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
           vcpkg install vulkan-loader:x64-windows
           $sdk = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
           "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
@@ -94,7 +93,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang ninja-build pkg-config libasound2-dev \
             libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
             libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev \
-            libwebkit2gtk-4.1-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth
+            libvulkan-dev mesa-vulkan-drivers xvfb xauth
           printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
       - name: Test Pitch Please
         shell: bash

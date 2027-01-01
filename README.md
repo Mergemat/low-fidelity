@@ -9,42 +9,32 @@ and the [tuning guide and listening tests](verification/PitchPlease/results.md).
 
 ## Build from source
 
-This branch targets the Blood rewrite of MUD 0.0.1. The supported native targets are Apple Silicon, Windows x64, Linux x64 and Linux ARM64. The 0.1.3 Mac download still includes Intel support.
+Pitch Please is written directly in Blood against [MUD 0.0.3](https://github.com/Mergemat/mud/releases/tag/v0.0.3) (`scripts/sdk/versions.sh`). The supported native targets are Apple Silicon, Windows x64, Linux x64 and Linux ARM64. The 0.1.3 Mac download still includes Intel support.
 
-Install Git, Node.js 20 or later, Blood 0.0.21, and the [native build tools](https://github.com/Mergemat/mud/blob/main/docs/PORTABLE.md) for your platform. Linux and Windows also need Vulkan headers and the loader for native shader views. Use Bash or Git Bash. Setup can use the Blood binary from a local MUD kit. It needs stable Rust and Cargo if the MUD 0.6.0 editor compiler isn't installed.
+Install the [MUD 0.0.3 kit](https://mud.omarov.sh/) (which bundles the `mud` CLI, pinned Blood compiler, `mud-naga`, JUCE and `pluginval`) and the [native build tools](https://github.com/Mergemat/mud/blob/main/docs/PORTABLE.md) for your platform. Linux and Windows also need Vulkan headers and the loader for native shader views. You can also point `MUD_CLI` or `MUD_SOURCE` at a local MUD checkout.
 
-Use a full [MUD checkout](https://github.com/Mergemat/mud) at `../mud` or set `MUD_SOURCE` to its location. Run these commands from the Low Fidelity root.
+Run these commands from the Low Fidelity root:
 
 ```sh
 scripts/test.sh
 scripts/build.sh PitchPlease
-scripts/mud validate PitchPlease/Sound.mud
 scripts/package.sh PitchPlease out-pitch
 ```
 
-The build script writes to `dist/` by default. The packaging script creates a new directory for the archive, checksum and validation report. Keep the DSP DLL beside the Windows standalone executable.
-
-### Project SDK
-
-Use `scripts/mud` for DSP commands and `scripts/build.sh` to link the native editor. First use materializes the [pinned revisions](scripts/sdk/versions.sh) in a per-checkout cache. Set `LF_BUILD` to change the cache location, `BLOOD_BIN` to select Blood or `MUD_VIEW_CLI` to point to the 0.6.0 executable. Setup leaves your MUD checkout and installation untouched.
-
-* [The compiler fixes](scripts/sdk/fixes.patch) carry the local upstream changes for large programs, spectral latency and band validation on top of the pinned commit.
-* [The project extensions](scripts/sdk/mud.patch) add MIDI voice allocation, pitch tracking and note selection. The adapter uses preallocated per-instance state and MUD 0.6.0's reader implementations.
-* The previous view compiler supplies the Canvas editor and presets. The build checks plugin identity, parameter order, units, defaults, ranges, smoothing and meter bindings before linking.
-* The test analyzer uses complete Hann frames up to 262,144 samples to resolve narrow pitch bands.
+The build script writes to `dist/` by default. The packaging script validates the VST3 with `pluginval` (or the MUD VST3 probe on Linux ARM64) and creates a new directory for the archive, checksum and validation report. Keep the DSP DLL beside the Windows standalone executable.
 
 ### Performance
 
 ```sh
 scripts/bench.sh
-scripts/mud render audition PitchPlease/Sound.mud --out out/pitch-audition
+scripts/mud audition PitchPlease --out out/pitch-audition
 ```
 
 The benchmark runs automated 64-frame callbacks at 48 kHz. The callback budget is 1,333 µs. Results measure native kernels in the CLI. Host and editor overhead depend on your DAW.
 
 ## Releases
 
-To release version 0.1.4, set the version in [mud.toml](PitchPlease/mud.toml) to `0.1.4`, commit and push the change, then tag that commit.
+To release version 0.1.4, set the version in [mud.toml](PitchPlease/mud.toml) and [plugin.blood](PitchPlease/src/plugin.blood) to `0.1.4`, commit and push the change, then tag that commit.
 
 ```sh
 bash scripts/release.sh plan PitchPlease-v0.1.4

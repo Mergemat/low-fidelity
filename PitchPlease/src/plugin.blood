@@ -1,0 +1,702 @@
+namespace plugin
+
+// Scale-aware pitch correction for one voice, 65–900 Hz.
+
+const LOG2_DIV_12: f64 = 0.05776226504666211
+
+fn ratio_for(semitones: f64) -> f64 {
+    std.f64.exp(semitones * LOG2_DIV_12)
+}
+
+struct PresetSpec {
+    snap: f32 = 100.0f32
+    glide: f32 = 32.0f32
+    root: f32 = 0.0f32
+    scale: f32 = 0.0f32
+    range: f32 = 0.0f32
+    tracking: f32 = 50.0f32
+    humanize: f32 = 0.0f32
+    reference: f32 = 440.0f32
+    link: f32 = 0.0f32
+    edited: f32 = 0.0f32
+    keys1: f32 = 4095.0f32
+    keys2: f32 = 4095.0f32
+    keys3: f32 = 4095.0f32
+    keys4: f32 = 4095.0f32
+    keys5: f32 = 4095.0f32
+    keys6: f32 = 4095.0f32
+    freedom: f32 = 0.0f32
+    vibrato: f32 = 0.0f32
+    transpose: f32 = 0.0f32
+    formant: f32 = 0.0f32
+    perform: f32 = 0.0f32
+    power: f32 = 1.0f32
+    tolerance: f32 = 0.0f32
+    transition: f32 = 0.0f32
+}
+
+fn preset_values(s: PresetSpec) -> Vec<f32> {
+    [
+        s.snap, s.glide, s.root, s.scale, s.range, s.tracking, s.humanize, s.reference,
+        s.link, s.edited, s.keys1, s.keys2, s.keys3, s.keys4, s.keys5, s.keys6,
+        s.freedom, s.vibrato, s.transpose, s.formant, s.perform, s.power, s.tolerance, s.transition,
+    ]
+}
+
+pub struct PitchPlease {
+    sample_rate: f64
+    tracker: PitchTracker
+    midi_voice: MonoVoice
+    cached_target_note: f64
+    source: mud.DelayLine
+    curvature: mud.DelayLine
+    contour: mud.DelayLine
+
+    // Precomputed sample-rate coefficients (computed in prepare).
+    c_slope_power: f64
+    c_noise_power: f64
+    d_hiss: f64
+    c_airflow: f64
+    c_detector_bass: f64
+    c_lp_pole: f64
+    c_bandwidth: f64
+    c_speed: f64
+    c_smoothed: f64
+    c_travel: f64
+    c_center: f64
+    c_pitch_bias: f64
+    c_fast_motion: f64
+    c_slow_motion: f64
+    d_boundary_hold: f64
+    c_freq: f64
+    c_mix: f64
+    c_pan: f64
+
+    lp1: f64
+    lp2: f64
+    lp3: f64
+    corr: f64
+    strength: f64
+    detector_bass: f64
+    previous: f64
+    previous2: f64
+    slope_power: f64
+    noise_power: f64
+    hiss: f64
+    air: f64
+    breath: f64
+    prior_period: f64
+    center_power: f64
+    balance: f64
+    residual: f64
+    refractory: f64
+    quiet: f64
+    sustain_age: f64
+    anchor: f64
+    smoothed: f64
+    slope: f64
+    last_cross: f64
+    since_turn: f64
+    extreme: f64
+    half_cycle: f64
+    width: f64
+    midpoint: f64
+    drifting: f64
+    fastest: f64
+    still_pitch: f64
+    slide_left: f64
+    steady_age: f64
+    inactive_age: f64
+    bias_age: f64
+    pitch_bias: f64
+    previous_scale: f64
+    still_time: f64
+    last_pitch: f64
+    running: f64
+    last_average: f64
+    movement: f64
+    intent: f64
+    cycles: f64
+    travel: f64
+    tone_slip: f64
+    key: f64
+    shift: f64
+    center: f64
+    frequency: f64
+    turns: f64
+    real: f64
+    quad: f64
+    phase: f64
+    voice: f64
+    left_age: f64
+    right_age: f64
+    slip: f64
+    lock: f64
+    wet: f64
+    candidate: f64
+    dwell: f64
+    boundary_hold: f64
+    transition_start: f64
+    transition_phase: f64
+    was_active: f64
+}
+
+impl mud.Plugin for PitchPlease {
+    fn spec() -> mud.PluginSpec {
+        let on_off = [mud.choice("Off", 0.0f32), mud.choice("On", 1.0f32)]
+        mud.PluginSpec {
+            name: "PitchPlease",
+            code: "Crp7",
+            vendor: "Low Fidelity",
+            version: "0.1.3",
+            kind: .Effect,
+            midi_in: true,
+            tail_seconds: 0.064,
+            observations: [
+                "certainty",
+                "vibratoDepth",
+                "current",
+                "selected",
+                "cents",
+                "deviation",
+            ],
+            params: [
+                mud.Param.float("snap", 100.0, 0.0, 100.0, mud.ParamOpts { label: "Amount", smooth_ms: 12.0f32 }),
+                mud.Param.ms("glide", 32.0, 0.0, 180.0, mud.ParamOpts { label: "Retune", smooth_ms: 20.0f32 }),
+                mud.Param.choice("root", "C", [
+                    mud.choice("C", 0.0f32), mud.choice("Db", 1.0f32), mud.choice("D", 2.0f32),
+                    mud.choice("Eb", 3.0f32), mud.choice("E", 4.0f32), mud.choice("F", 5.0f32),
+                    mud.choice("Gb", 6.0f32), mud.choice("G", 7.0f32), mud.choice("Ab", 8.0f32),
+                    mud.choice("A", 9.0f32), mud.choice("Bb", 10.0f32), mud.choice("B", 11.0f32),
+                ], mud.ParamOpts { label: "Key" }),
+                mud.Param.choice("scale", "Chromatic", [
+                    mud.choice("Chromatic", 0.0f32), mud.choice("Major", 1.0f32),
+                    mud.choice("Minor", 2.0f32), mud.choice("Pentatonic", 3.0f32),
+                ], mud.ParamOpts { label: "Scale" }),
+                mud.Param.choice("range", "Auto", [
+                    mud.choice("Auto", 0.0f32), mud.choice("Low", 1.0f32),
+                    mud.choice("Mid", 2.0f32), mud.choice("High", 3.0f32),
+                ], mud.ParamOpts { label: "Vocal range" }),
+                mud.Param.float("tracking", 50.0, 0.0, 100.0, mud.ParamOpts { label: "Tracking", smooth_ms: 15.0f32 }),
+                mud.Param.float("humanize", 0.0, 0.0, 100.0, mud.ParamOpts { label: "Humanize", smooth_ms: 15.0f32 }),
+                mud.Param.hz("reference", 440.0, 415.0, 466.0, mud.ParamOpts { label: "Reference", smooth_ms: 20.0f32, logarithmic: false }),
+                mud.Param.choice("link", "Off", on_off, mud.ParamOpts { label: "Link octaves" }),
+                mud.Param.float("edited", 0.0, 0.0, 48.0, mud.ParamOpts { label: "Edited scale", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys1", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C1 to B1", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys2", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C2 to B2", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys3", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C3 to B3", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys4", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C4 to B4", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys5", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C5 to B5", smooth_ms: 0.0f32 }),
+                mud.Param.float("keys6", 4095.0, 0.0, 4095.0, mud.ParamOpts { label: "C6 to B6", smooth_ms: 0.0f32 }),
+                mud.Param.float("freedom", 0.0, 0.0, 100.0, mud.ParamOpts { label: "Capture", smooth_ms: 12.0f32 }),
+                mud.Param.float("vibrato", 0.0, 0.0, 150.0, mud.ParamOpts { label: "Vibrato", smooth_ms: 20.0f32 }),
+                mud.Param.float("transpose", 0.0, -12.0, 12.0, mud.ParamOpts { label: "Transpose", smooth_ms: 18.0f32 }),
+                mud.Param.float("formant", 0.0, -4.0, 4.0, mud.ParamOpts { label: "Formant", smooth_ms: 23.0f32 }),
+                mud.Param.choice("perform", "Off", on_off, mud.ParamOpts { label: "MIDI target" }),
+                mud.Param.choice("power", "On", on_off, mud.ParamOpts { label: "Correction" }),
+                mud.Param.float("tolerance", 0.0, 0.0, 40.0, mud.ParamOpts { label: "Note tolerance (cents)", smooth_ms: 10.0f32 }),
+                mud.Param.ms("transition", 0.0, 0.0, 160.0, mud.ParamOpts { label: "Note transition", smooth_ms: 10.0f32 }),
+            ],
+            presets: [
+                mud.Preset { name: "Close lead", values: preset_values(PresetSpec { glide: 32.0f32, humanize: 51.0f32, vibrato: 80.0f32, freedom: 42.0f32, tracking: 53.0f32 }) },
+                mud.Preset { name: "Hard lock", values: preset_values(PresetSpec { glide: 0.0f32, tracking: 63.0f32 }) },
+                mud.Preset { name: "Open intervals", values: preset_values(PresetSpec { glide: 66.0f32, freedom: 70.0f32, vibrato: 100.0f32, humanize: 75.0f32 }) },
+                mud.Preset { name: "Tight double", values: preset_values(PresetSpec { glide: 12.0f32, humanize: 15.0f32, formant: -1.5f32, snap: 90.0f32 }) },
+                mud.Preset { name: "Upper third", values: preset_values(PresetSpec { glide: 20.0f32, transpose: 4.0f32, formant: 0.7f32, vibrato: 42.0f32 }) },
+                mud.Preset { name: "MIDI lead", values: preset_values(PresetSpec { glide: 8.0f32, perform: 1.0f32, tracking: 58.0f32 }) },
+                mud.Preset { name: "Soft steps", values: preset_values(PresetSpec { glide: 5.0f32, tolerance: 14.0f32, transition: 55.0f32, humanize: 18.0f32 }) },
+                mud.Preset { name: "MIDI slides", values: preset_values(PresetSpec { perform: 1.0f32, glide: 0.0f32, transition: 100.0f32 }) },
+            ],
+        }
+    }
+
+    fn new() -> PitchPlease {
+        PitchPlease {
+            sample_rate: 48000.0,
+            tracker: PitchTracker.new(),
+            midi_voice: MonoVoice.new(),
+            cached_target_note: 0.0,
+            source: mud.DelayLine.new(64.0),
+            curvature: mud.DelayLine.new(64.0),
+            contour: mud.DelayLine.new(18.0),
+            c_slope_power: 0.0, c_noise_power: 0.0, d_hiss: 0.0, c_airflow: 0.0,
+            c_detector_bass: 0.0, c_lp_pole: 0.0, c_bandwidth: 0.0, c_speed: 0.0,
+            c_smoothed: 0.0, c_travel: 0.0, c_center: 0.0, c_pitch_bias: 0.0,
+            c_fast_motion: 0.0, c_slow_motion: 0.0, d_boundary_hold: 0.0,
+            c_freq: 0.0, c_mix: 0.0, c_pan: 0.0,
+            lp1: 0.0, lp2: 0.0, lp3: 0.0,
+            corr: 0.0, strength: 0.0, detector_bass: 0.0,
+            previous: 0.0, previous2: 0.0,
+            slope_power: 0.0, noise_power: 0.0,
+            hiss: 0.0, air: 0.0, breath: 0.0,
+            prior_period: 0.0, center_power: 0.0,
+            balance: 0.0, residual: 0.0, refractory: 0.0, quiet: 0.0,
+            sustain_age: 0.0, anchor: 0.0, smoothed: 0.0, slope: 0.0,
+            last_cross: 0.0, since_turn: 0.0, extreme: 0.0,
+            half_cycle: 0.0, width: 0.0, midpoint: 0.0,
+            drifting: 0.0, fastest: 0.0, still_pitch: 0.0,
+            slide_left: 0.0, steady_age: 0.0, inactive_age: 0.0,
+            bias_age: 0.0, pitch_bias: 0.0, previous_scale: 0.0,
+            still_time: 0.0, last_pitch: 0.0, running: 0.0, last_average: 0.0,
+            movement: 0.0, intent: 0.0, cycles: 0.0, travel: 0.0, tone_slip: 0.0,
+            key: 0.0, shift: 0.0, center: 0.0, frequency: 0.0, turns: 0.0,
+            real: 0.0, quad: 0.0, phase: 0.0, voice: 0.0,
+            left_age: 0.0, right_age: 0.0, slip: 0.0, lock: 0.0, wet: 0.0,
+            candidate: 0.0, dwell: 0.0, boundary_hold: 0.0,
+            transition_start: 0.0, transition_phase: 1.0, was_active: 0.0,
+        }
+    }
+
+    fn prepare(mut p: PitchPlease, rate: f64) {
+        let sr = if rate > 0.0 { rate } else { 48000.0 }
+        p.sample_rate = sr
+        p.c_slope_power = 1.0 - std.f64.exp(-1.0 / (sr * 0.006))
+        p.c_noise_power = 1.0 - std.f64.exp(-1.0 / (sr * 0.00075))
+        p.d_hiss = std.f64.exp(-1.0 / (sr * 0.005))
+        p.c_airflow = 1.0 - std.f64.exp(-1.0 / (sr * 0.00055))
+        p.c_detector_bass = 1.0 - std.f64.exp(-mud.TAU * 300.0 / sr)
+        p.c_lp_pole = 1.0 - std.f64.exp(-mud.TAU * 1700.0 / sr)
+        p.c_bandwidth = 1.0 - std.f64.exp(-1.0 / (sr * 0.008))
+        p.c_speed = 1.0 - std.f64.exp(-1.0 / (sr * 0.004))
+        p.c_smoothed = 1.0 - std.f64.exp(-1.0 / (sr * 0.01))
+        p.c_travel = 1.0 - std.f64.exp(-1.0 / (sr * 0.016))
+        p.c_center = 1.0 - std.f64.exp(-1.0 / (sr * 0.068))
+        p.c_pitch_bias = 1.0 - std.f64.exp(-1.0 / (sr * 0.65))
+        p.c_fast_motion = 1.0 - std.f64.exp(-1.0 / (sr * 0.006))
+        p.c_slow_motion = 1.0 - std.f64.exp(-1.0 / (sr * 0.018))
+        p.d_boundary_hold = std.f64.exp(-1.0 / (sr * 0.016))
+        p.c_freq = 1.0 - std.f64.exp(-1.0 / (sr * 0.002))
+        p.c_mix = 1.0 - std.f64.exp(-1.0 / (sr * 0.00135))
+        p.c_pan = 1.0 - std.f64.exp(-1.0 / (sr * 0.022))
+        p.source.prepare(sr)
+        p.curvature.prepare(sr)
+        p.contour.prepare(sr)
+        p.tracker.reset(sr)
+    }
+
+    fn reset(mut p: PitchPlease) {
+        p.source.reset()
+        p.curvature.reset()
+        p.contour.reset()
+        p.tracker.reset(p.sample_rate)
+        p.midi_voice.reset()
+        p.cached_target_note = 0.0
+        p.lp1 = 0.0; p.lp2 = 0.0; p.lp3 = 0.0
+        p.corr = 0.0; p.strength = 0.0; p.detector_bass = 0.0
+        p.previous = 0.0; p.previous2 = 0.0
+        p.slope_power = 0.0; p.noise_power = 0.0
+        p.hiss = 0.0; p.air = 0.0; p.breath = 0.0
+        p.prior_period = 0.0; p.center_power = 0.0
+        p.balance = 0.0; p.residual = 0.0; p.refractory = 0.0; p.quiet = 0.0
+        p.sustain_age = 0.0; p.anchor = 0.0; p.smoothed = 0.0; p.slope = 0.0
+        p.last_cross = 0.0; p.since_turn = 0.0; p.extreme = 0.0
+        p.half_cycle = 0.0; p.width = 0.0; p.midpoint = 0.0
+        p.drifting = 0.0; p.fastest = 0.0; p.still_pitch = 0.0
+        p.slide_left = 0.0; p.steady_age = 0.0; p.inactive_age = 0.0
+        p.bias_age = 0.0; p.pitch_bias = 0.0; p.previous_scale = 0.0
+        p.still_time = 0.0; p.last_pitch = 0.0; p.running = 0.0; p.last_average = 0.0
+        p.movement = 0.0; p.intent = 0.0; p.cycles = 0.0; p.travel = 0.0; p.tone_slip = 0.0
+        p.key = 0.0; p.shift = 0.0; p.center = 0.0; p.frequency = 0.0; p.turns = 0.0
+        p.real = 0.0; p.quad = 0.0; p.phase = 0.0; p.voice = 0.0
+        p.left_age = 0.0; p.right_age = 0.0; p.slip = 0.0; p.lock = 0.0; p.wet = 0.0
+        p.candidate = 0.0; p.dwell = 0.0; p.boundary_hold = 0.0
+        p.transition_start = 0.0; p.transition_phase = 1.0; p.was_active = 0.0
+    }
+
+    fn process(mut p: PitchPlease, mut ctx: mud.Frame) {
+        let sr = ctx.rate
+        let l = ctx.left
+        let r = ctx.right
+
+        let snap = ctx.param(0)
+        let glide = ctx.param(1) * 0.001
+        let root = ctx.param(2)
+        let scale = ctx.param(3)
+        let range = ctx.param(4)
+        let tracking = ctx.param(5)
+        let humanize = ctx.param(6)
+        let reference = ctx.param(7)
+        let edited = ctx.param(9)
+        let keys1 = ctx.param(10)
+        let keys2 = ctx.param(11)
+        let keys3 = ctx.param(12)
+        let keys4 = ctx.param(13)
+        let keys5 = ctx.param(14)
+        let keys6 = ctx.param(15)
+        let freedom = ctx.param(16)
+        let vibrato = ctx.param(17)
+        let transpose = ctx.param(18)
+        let formant = ctx.param(19)
+        let perform = ctx.param(20)
+        let power = ctx.param(21)
+        let tolerance = ctx.param(22)
+        let transition = ctx.param(23) * 0.001
+
+        // Both channels follow one pitch contour. Unvoiced material stays dry.
+        let mono = (l + r) * 0.5
+        let floor_hz = if range == 3.0 { 196.0 } else if range == 2.0 { 110.0 } else { 65.0 }
+        let ceil_hz = if range == 1.0 { 330.0 } else if range == 2.0 { 550.0 } else { 900.0 }
+
+        // Do not let isolated broadband attacks enter either the detector
+        // or the repeating buffers. Predict them from the previous cycle
+        // and leave the difference on the direct path.
+        let expected = p.source.read_samples(std.f64.max(1.0, p.prior_period))
+        let local = 2.0 * p.previous - p.previous2
+        let innovation = std.f64.abs(mono - local)
+        let disagreement = std.f64.abs(expected - local)
+        let edge = std.f64.sqrt(std.f64.max(0.0, p.slope_power))
+        let isolated = mud.clamp((innovation - 7.0 * edge - 0.0001) / (4.0 * edge + 0.0001), 0.0, 1.0)
+        let agreement = mud.clamp(2.0 - 4.0 * disagreement / std.f64.max(innovation, 0.0001), 0.0, 1.0)
+        let level = std.f64.sqrt(std.f64.max(1.0e-10, p.center_power))
+        let prominent = mud.clamp(innovation / std.f64.max(level, std.f64.abs(local)) - 1.0, 0.0, 1.0)
+        let reject = isolated * agreement * prominent
+        let impulse = if p.voice > 0.8 && p.refractory <= 0.0 { reject } else { 0.0 }
+        p.refractory = if impulse > 0.2 { sr * 0.001 } else { std.f64.max(0.0, p.refractory - 1.0) }
+        let clean = mud.lerp(mono, expected, impulse)
+        let slope_error = clean - 2.0 * p.previous + p.previous2
+        p.slope_power = mud.lerp(p.slope_power, slope_error * slope_error, p.c_slope_power)
+
+        // Fast, scale-independent consonant detector.
+        let prior_slope = p.curvature.read_samples(std.f64.max(1.0, p.prior_period))
+        let rough = std.f64.abs(slope_error - prior_slope)
+        let scaled = rough * mud.clamp(sr / 48000.0, 0.45, 2.0)
+        let error_ratio = std.f64.min(1.0, scaled / level)
+        p.noise_power = mud.lerp(p.noise_power, error_ratio * error_ratio, p.c_noise_power)
+        let recent_slope = p.previous2 - p.previous
+        p.previous2 = p.previous
+        p.previous = clean
+        p.source.push(clean)
+        p.curvature.push(slope_error)
+
+        // Reduce the influence of low rumble on the correlation search.
+        p.detector_bass = mud.lerp(p.detector_bass, clean, p.c_detector_bass)
+        let estimate = p.tracker.push(clean - p.detector_bass, floor_hz, ceil_hz)
+        let certainty = p.tracker.confidence
+        ctx.tap(0u64, certainty, certainty)
+        // Only treat high-frequency residual error as unvoiced breath/fricatives
+        // when pitch periodicity actually drops. Bright periodic vowels must keep
+        // their upper harmonics shifted with the fundamental.
+        let aperiodic = mud.clamp((0.95 - certainty) * 8.0, 0.0, 1.0)
+        let noise = mud.clamp((std.f64.sqrt(std.f64.max(0.0, p.noise_power)) - 0.16) * 6.0, 0.0, 1.0) * aperiodic
+        p.hiss = std.f64.max(noise, p.hiss * p.d_hiss)
+        p.air = mud.lerp(p.air, p.hiss, p.c_airflow)
+        p.breath = mud.lerp(p.breath, p.air, p.c_airflow)
+
+        // Refine the tracker's period on the latest few milliseconds.
+        let coarse = std.f64.max(estimate, 65.0)
+        let period = sr / coarse
+        p.lp1 = mud.lerp(p.lp1, clean, p.c_lp_pole)
+        p.lp2 = mud.lerp(p.lp2, p.lp1, p.c_lp_pole)
+        p.lp3 = mud.lerp(p.lp3, p.lp2, p.c_lp_pole)
+        let delayed = p.contour.read_samples(period)
+        let ahead = p.contour.read_samples(period - 1.0)
+        let behind = p.contour.read_samples(period + 1.0)
+        let gradient_lag = (ahead - behind) * 0.5
+        let delta_lag = (delayed - p.lp3) * gradient_lag
+        let energy = gradient_lag * gradient_lag
+        p.corr = mud.lerp(p.corr, delta_lag, p.c_bandwidth)
+        p.strength = mud.lerp(p.strength, energy, p.c_bandwidth)
+        let refine = mud.clamp((0.035 - glide) / 0.025, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 8.0, 0.0, 1.0)
+        let fine = mud.clamp(-p.corr / (p.strength + 1.0e-10) / period * 17.312, -0.20, 0.20) * refine
+        let hz = coarse * ratio_for(fine)
+        p.contour.push(p.lp3)
+        let cycle = sr / hz
+        p.prior_period = cycle
+        let voiced = certainty > 0.96 - 0.0032 * tracking - 0.06 * p.voice
+        p.voice = mud.lerp(p.voice, if voiced { 1.0 } else { 0.0 }, p.c_speed)
+
+        // Segment note attacks before smoothing. Only slow the sustained part.
+        let offset = 12.0 * std.f64.log2(std.f64.max(1.0e-30, coarse / reference))
+        let note = 69.0 + offset
+        let moving = std.f64.abs(note - p.still_pitch) > 0.004
+        p.still_pitch = if moving { note } else { p.still_pitch }
+        p.still_time = if moving { 0.0 } else { std.f64.min(p.still_time + 1.0, sr) }
+        let plateau = p.still_time > sr * 0.027
+        let reset = p.voice < 0.1 || std.f64.abs(note - p.last_pitch) > (if p.voice < 0.8 { 0.09 } else { 0.65 })
+        p.last_pitch = note
+        p.smoothed = if reset { note } else { mud.lerp(p.smoothed, note, p.c_smoothed) }
+        let up = p.smoothed > p.last_cross + 0.125
+        let down = p.smoothed < p.last_cross - 0.125
+        let turn = (up && p.slope < 0.0) || (down && p.slope > 0.0)
+        let span = std.f64.abs(p.last_cross - p.extreme)
+        let smooth_arc = p.fastest * p.since_turn < span * sr * 0.01 * 2.47
+        p.fastest = if turn || reset { 0.0 } else { std.f64.max(p.fastest, std.f64.abs(note - p.smoothed)) }
+        let valid_arc = smooth_arc && p.since_turn > sr * 0.041 && p.since_turn < sr * 0.161 && span > 0.13 && span < 3.7
+        let consistent = std.f64.abs(p.since_turn - p.half_cycle) < p.half_cycle * 0.65 && span < p.width * 2.4 && p.width < span * 2.4
+        let expired = p.since_turn > sr * 0.165 || (p.cycles >= 2.0 && p.since_turn > p.half_cycle * 1.55)
+        let escaped = p.cycles >= 2.0 && std.f64.abs(p.smoothed - p.midpoint) > p.width * 0.72 + 0.105
+        let reset_arc = reset || expired || escaped || p.voice < 0.5 || plateau
+        let continuing = p.cycles >= 2.0
+        p.cycles = if reset_arc { 0.0 } else if turn {
+            if valid_arc { if consistent { std.f64.min(4.0, p.cycles + 1.0) } else { 1.0 } } else { 0.0 }
+        } else { p.cycles }
+
+        let average = p.running / std.f64.max(1.0, p.since_turn)
+        p.running = if reset || turn { p.smoothed } else if p.since_turn < sr { p.running + p.smoothed } else { p.running }
+        let pair = (average + p.last_average) * 0.5
+        p.drifting = if p.cycles < 3.0 { 0.0 } else if turn {
+            mud.clamp((std.f64.abs(pair - p.midpoint) - 0.1) * 10.0, 0.0, 1.0)
+        } else { p.drifting }
+        if turn && p.cycles >= 2.0 {
+            p.midpoint = if continuing { mud.lerp(p.midpoint, pair, 0.7) } else { pair }
+        }
+        if turn { p.last_average = average }
+        p.extreme = if reset_arc { 0.0 } else if turn { p.last_cross } else { p.extreme }
+        if turn {
+            p.half_cycle = if p.cycles >= 2.0 { mud.lerp(p.half_cycle, p.since_turn, 0.4) } else { p.since_turn }
+            p.width = if p.cycles >= 2.0 { mud.lerp(p.width, span, 0.4) } else { span }
+        }
+        p.since_turn = if reset || turn { 1.0 } else { std.f64.min(p.since_turn + 1.0, sr) }
+        p.slope = if reset { 0.0 } else if up { 1.0 } else if down { -1.0 } else { p.slope }
+        p.last_cross = if reset || turn { p.smoothed } else if p.slope > 0.0 {
+            std.f64.max(p.smoothed, p.last_cross)
+        } else {
+            std.f64.min(p.smoothed, p.last_cross)
+        }
+        let stable = p.cycles >= 2.0
+        p.travel = if reset_arc { 0.0 } else { mud.lerp(p.travel, if stable { 1.0 } else { 0.0 }, p.c_travel) }
+        let near_arc = p.cycles == 1.0 && std.f64.abs(p.smoothed - p.last_average) < p.width * 0.93 + 0.24
+        let edited_here = std.f64.round(edited) == 1.0 + root + scale * 12.0
+        let hard = glide < 0.005
+
+        let direct = hard && !edited_here && perform == 0.0 && tolerance < 1.0 && vibrato < 1.0 && scale <= 2.0
+        let in_swing = direct && std.f64.abs(note + fine - p.midpoint) < p.width * 0.72 + 0.105
+        let use_centre = stable && (!hard ||
+            std.f64.abs(p.midpoint - note) * std.f64.max(0.0, 1.0 - vibrato / 100.0) < (if in_swing { 1.2 } else { 0.29 }))
+        let hard_lock = direct && scale == 0.0 && p.voice > 0.995 && !stable && std.f64.abs(note - p.smoothed) < 0.25
+        let aligned_pitch = std.f64.abs(p.smoothed - note) < 0.025 && std.f64.abs(p.key - note) < 0.47
+        p.steady_age = if reset || p.voice < 0.95 || std.f64.abs(p.key - note) > 0.72 { 0.0 } else {
+            mud.clamp(p.steady_age + (if aligned_pitch { 1.0 } else { -1.0 }), 0.0, sr * 0.13)
+        }
+        let sustained = hard_lock && p.steady_age > sr * 0.085
+        let arriving = hard_lock && !sustained && (p.sustain_age < sr * 0.085 || std.f64.abs(note - p.center) > 1.0)
+        let passing = arriving && std.f64.abs(note - p.key) > 0.59 && std.f64.abs(p.smoothed - p.key) > 0.46
+        let recent = mud.lerp(p.smoothed, note + fine, if arriving { 0.4 } else { 0.0 })
+        let landed_step = sustained && std.f64.abs(note - p.smoothed) < 0.07 && std.f64.abs(fine) < 0.02
+            && std.f64.abs(p.smoothed - p.key) > 0.52 && std.f64.abs(note + fine - p.key) > 0.54
+        let instantaneous = note + fine
+        let trend = instantaneous - p.smoothed
+        let leaving = std.f64.abs(instantaneous - p.center) + 0.35 * std.f64.abs(fine) > 0.44 || std.f64.abs(instantaneous - p.key) > 0.68
+        let launch = p.steady_age > sr * 0.04 && p.voice > 0.91 && std.f64.abs(trend) > 0.09 && leaving
+        p.slide_left = if !direct || reset || stable { 0.0 } else if launch { sr * 0.04 } else { std.f64.max(0.0, p.slide_left - 1.0) }
+        let sliding = p.slide_left > 0.0
+        let lead = mud.clamp(fine + 0.15 * trend, -0.3, 0.3)
+        let confidence = if fine * trend > 0.0 { mud.clamp(1.5 - 3.0 * std.f64.abs(trend), 0.4, 1.0) } else { 0.0 }
+        let predicted = instantaneous + lead * confidence
+        let live_note = if sliding { predicted } else if hard_lock && !passing && !landed_step { recent } else if hard { instantaneous } else { note }
+        let gentle = mud.clamp((glide - 0.02) / 0.012, 0.0, 1.0)
+        let tentative = mud.lerp(note, p.last_average, gentle)
+        let decision = if use_centre { p.midpoint } else if near_arc && !hard { tentative } else { live_note }
+        let new_note = reset || std.f64.abs(decision - p.anchor) > 0.82
+        if new_note { p.anchor = decision }
+        p.sustain_age = if new_note { 0.0 } else { std.f64.min(p.sustain_age + 1.0, sr) }
+        let held = mud.clamp((p.sustain_age - sr * 0.075) / (sr * 0.13), 0.0, 1.0)
+        p.center = if new_note { note } else { mud.lerp(p.center, note, p.c_center) }
+        let vibrato_depth = (note - p.midpoint) * p.travel * 100.0
+        ctx.tap(1u64, vibrato_depth, vibrato_depth)
+
+        let natural = if perform == 1.0 { 0.0 } else { mud.clamp((glide - 0.005) / 0.015, 0.0, 1.0) }
+        let preserve = natural * mud.clamp(p.width, 0.7, 1.0)
+        let expression = vibrato / 100.0 + preserve * std.f64.max(0.0, 1.0 - vibrato / 100.0)
+        let tune = mud.lerp(note, p.midpoint, expression * p.travel)
+        let follow = if near_arc { mud.lerp(note, tentative, natural) } else { tune }
+        let anchored = p.voice > 0.92 && std.f64.abs(note - p.center) > 0.025 && !stable
+        let steer = if anchored {
+            mud.clamp((p.key - note) * 0.3, -0.04, 0.04)
+        } else if stable {
+            mud.clamp((p.key - p.midpoint) * 0.3, -0.045, 0.045)
+        } else { 0.0 }
+
+        // Rotate the interval pattern. One key is one bit.
+        let pat_u = if scale == 1.0 { 2741u64 } else if scale == 2.0 { 1453u64 } else if scale == 3.0 { 661u64 } else { 4095u64 }
+        let shift_bits = std.f64.floor(mud.clamp(root, 0.0, 11.0) + 0.5).to_u64()
+        let rot_u = pat_u << shift_bits
+        let allowed = ((rot_u & 4095u64) + (rot_u >> 12)).to_f64()
+        let radius = if p.voice > 0.1 && p.key > 0.0 { tolerance / 100.0 } else { 0.0 }
+        let bias = mud.clamp(p.key - decision, -radius, radius)
+
+        let adapt = direct && scale > 0.0 && power == 1.0 && snap > 0.0
+        let scale_id = 1.0 + root + scale * 12.0
+        p.inactive_age = if p.voice > 0.1 { 0.0 } else { std.f64.min(p.inactive_age + 1.0, sr) }
+        let keep_bias = adapt && p.previous_scale == scale_id && p.inactive_age < sr * 0.2
+        p.previous_scale = if adapt { scale_id } else { 0.0 }
+        p.bias_age = if !keep_bias { 0.0 } else { std.f64.min(p.bias_age + (if voiced { 1.0 } else { 0.0 }), sr * 0.65) }
+        let evidence = p.bias_age / (sr * 0.65)
+        let offset_bias = if keep_bias { mud.clamp(p.pitch_bias, -0.30, 0.30) * evidence } else { 0.0 }
+        let m1 = if edited_here { keys1 } else { allowed }
+        let m2 = if edited_here { keys2 } else { allowed }
+        let m3 = if edited_here { keys3 } else { allowed }
+        let m4 = if edited_here { keys4 } else { allowed }
+        let m5 = if edited_here { keys5 } else { allowed }
+        let m6 = if edited_here { keys6 } else { allowed }
+        let nearest = closest_key(decision + (if sliding { 0.0 } else { steer }) + bias - offset_bias, m1, m2, m3, m4, m5, m6)
+        let deviation_in = (if use_centre { p.midpoint } else { p.smoothed }) - nearest
+        let reliable = p.voice > 0.97 && certainty > 0.88 && std.f64.abs(deviation_in - offset_bias) < 0.85
+        p.pitch_bias = if !keep_bias { 0.0 } else if reliable {
+            mud.lerp(p.pitch_bias, mud.clamp(deviation_in, -0.8, 0.8), p.c_pitch_bias)
+        } else { p.pitch_bias }
+
+        if ctx.frame_index == 0u64 {
+            p.cached_target_note = p.midi_voice.update(ctx)
+        }
+        let target_note = p.cached_target_note
+        let playing = perform == 1.0 && mud.fract(target_note) > 0.0
+        let enabled = (playing || (perform == 0.0 && nearest >= 0.0 && std.f64.abs(nearest - tune) <= 12.0)) && power == 1.0
+
+        p.dwell = if p.candidate == nearest && voiced { std.f64.min(p.dwell + 1.0, sr * 0.05) } else { 0.0 }
+        p.candidate = nearest
+        let confirm = mud.clamp(cycle * 1.5, sr * 0.004, sr * 0.009)
+        let shallow = std.f64.abs(nearest - decision) > 0.30 && std.f64.abs(p.key - decision) < std.f64.abs(p.key - nearest)
+        let crossing = shallow && !plateau && !stable && std.f64.abs(p.key - nearest) <= 2.0
+        let in_motion = near_arc || std.f64.abs(note - p.smoothed) > 0.06
+        let patience = std.f64.max(mud.clamp((glide - 0.015) / 0.017, 0.0, 1.0), if in_motion { natural } else { 0.0 })
+        let guard = if crossing { mud.lerp(0.009, 0.04, patience) } else { confirm / sr }
+        let landed = std.f64.abs(note - p.smoothed) <= 0.1 && std.f64.abs(nearest - note) <= 0.12
+        let swinging = natural > 0.8 && !plateau && !stable && std.f64.abs(note - p.key) < 1.85
+            && p.still_time < sr * 0.01 && p.fastest < 0.55 && !landed
+        let automatic = scale == 0.0 && !edited_here && !playing
+        let responsive = natural * (1.0 - gentle)
+        let sensitivity = if automatic { responsive * mud.clamp(1.0 - tolerance, 0.0, 1.0) } else { 0.0 }
+        let settled = p.voice > 0.999 && certainty > 0.88 && p.travel < 0.15 && !stable
+            && std.f64.abs(note - nearest) < 0.41 && std.f64.abs(p.smoothed - nearest) < 0.42 && std.f64.abs(note - p.smoothed) < 0.11
+        let ordinary_wait = if swinging { mud.lerp(0.01, 0.048, patience) } else { guard }
+        let returning = std.f64.abs(note + fine - p.key) < std.f64.abs(p.smoothed - p.key) - 0.02
+        let held_wait = if landed_step { 0.0 } else if returning { 0.028 } else { 0.011 }
+        let hard_wait = if passing { 0.0 } else if sustained { held_wait } else { 0.003 }
+        let wait = if arriving || (sustained && crossing) { hard_wait } else { ordinary_wait }
+        let confirmation = if sliding { 0.0 } else { mud.lerp(wait, std.f64.min(wait, 0.013), if settled { sensitivity } else { 0.0 }) }
+        let gap = std.f64.abs(p.key - nearest)
+        let max_pending_dist = if gap <= 4.0 { std.f64.max(0.8, gap * 0.75) } else { 0.8 }
+        let pending = p.key != nearest && (std.f64.abs(p.key - decision) < max_pending_dist || swinging) && p.voice > 0.1 && p.key > 0.0 && nearest >= 0.0
+            && p.dwell < confirmation * sr
+        let old_key = p.key
+        p.key = if playing { std.f64.floor(target_note) } else if pending { p.key } else { nearest }
+
+        let capture = 1.0 - freedom / 100.0
+        let capture_region = mud.clamp((capture - std.f64.abs(tune - p.key)) / 0.12, 0.0, 1.0)
+        let gate = if playing { 1.0 } else { mud.lerp(1.0, capture_region, std.f64.min(1.0, freedom / 10.0)) }
+        let provisional = !hard && (near_arc || pending) && !playing && scale == 0.0 && !edited_here
+        let correction_fine = fine * (if sliding { 0.7 } else { 1.0 })
+        let desired = if provisional { p.key - follow } else { p.key - tune - correction_fine }
+        let hard_limit = if in_swing && use_centre { 1.25 } else if sliding { 0.74 } else { 0.66 }
+        let limit = if !playing && scale == 0.0 && !edited_here { (if hard { hard_limit } else { 0.85 }) + radius } else { 12.0 }
+        let bend = mud.clamp(desired, -limit, limit)
+        let target = if voiced && enabled { bend * snap / 100.0 * gate } else { 0.0 }
+
+        let speed_error = std.f64.min(1.0, std.f64.abs(note - p.smoothed))
+        let motion_rate = mud.lerp(p.c_fast_motion, p.c_slow_motion, if p.voice < 0.97 { 0.0 } else { gentle })
+        p.movement = if p.voice < 0.1 { 0.18 } else { mud.lerp(p.movement, speed_error, motion_rate) }
+        let settling = mud.clamp((0.11 - speed_error) * 22.0, 0.0, 1.0) * responsive
+        let moving_pitch = mud.clamp((std.f64.max(p.movement, speed_error * 0.7) - 0.078 - (0.05 + 0.03 * sensitivity) * settling) * 26.0, 0.0, 1.0)
+        let flowing = std.f64.max(moving_pitch, p.travel)
+        let protection = natural * mud.clamp((0.12 - glide) / 0.04, 0.0, 1.0) * flowing
+        let unsettled = protection * (1.0 - p.travel)
+        let waiting = pending && !playing && natural > 0.8 && enabled && voiced
+        p.boundary_hold = if p.voice < 0.1 || !automatic { 0.0 } else if waiting { 1.0 } else { p.boundary_hold * p.d_boundary_hold }
+        let confident = mud.clamp((p.voice - 0.995) * 250.0, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 10.0, 0.0, 1.0)
+        let near_edge = mud.clamp((std.f64.abs(p.key - note) - mud.lerp(0.335, 0.37, confident)) * 8.0, 0.0, 1.0)
+        let ease = std.f64.min(1.0, p.boundary_hold * 1.55) * sensitivity * near_edge
+        let first_cycle_doubt = if p.cycles == 2.0 { mud.clamp((std.f64.abs(p.smoothed - p.key) - 0.54) * 12.0, 0.0, 1.0) } else { 0.0 }
+        let ambiguous = std.f64.max(p.drifting, first_cycle_doubt) * mud.clamp((std.f64.abs(p.key - p.midpoint) - 0.24) * 8.0, 0.0, 1.0) * sensitivity
+        let doubt = if !sliding && hard_lock && !plateau && !sustained {
+            mud.clamp((std.f64.abs(p.smoothed - p.key) - (if arriving { 0.48 } else { 0.47 })) * 16.0, 0.0, 1.0)
+        } else { 0.0 }
+        let request = (if waiting { 0.0 } else { target * (1.0 - ease) }) * (1.0 - unsettled) * (1.0 - ambiguous) * (1.0 - doubt)
+
+        let connected = voiced && enabled && snap > 0.0
+        let changed = connected && p.was_active > 0.0 && p.key != old_key
+        if changed { p.transition_start = p.shift }
+        let step_size = 1.0 / std.f64.max(1.0, transition * sr)
+        p.transition_phase = if !connected || transition <= 0.0 { 1.0 } else if changed { 0.0 } else { std.f64.min(1.0, p.transition_phase + step_size) }
+        p.was_active = if connected { 1.0 } else { 0.0 }
+        let ramp = p.transition_phase * p.transition_phase * (3.0 - 2.0 * p.transition_phase)
+        let pull = mud.lerp(p.transition_start, request, ramp)
+        let acquire = 1.0 - 0.78 * mud.clamp((0.08 - glide) / 0.06, 0.0, 1.0) * (1.0 - natural) * (1.0 - held)
+        let quick = responsive * mud.clamp(1.0 - p.cycles * 0.5, 0.0, 1.0)
+        let response = glide * acquire * mud.lerp(mud.lerp(0.35, 0.13, quick), 1.0, mud.clamp((glide - 0.02) / 0.075, 0.0, 1.0))
+        let release = if waiting { quick } else { unsettled * quick }
+        let retune_raw = (response + protection * 0.045) * (1.0 - 0.89 * release) + held * (humanize / 100.0) * (humanize / 100.0) * 0.07
+        let retune = if transition > 0.0 { retune_raw } else { std.f64.max(retune_raw, 0.0025) }
+        let focus = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
+        p.intent = mud.lerp(p.intent, pull, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * focus)))
+        p.shift = mud.lerp(p.shift, if natural > 0.0 { p.intent } else { pull }, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * retune)))
+
+        let fade = mud.clamp(std.f64.abs(p.shift) * 100.0 - 1.0, 0.0, 1.0)
+        let correction = p.shift * mud.lerp(1.0, fade * fade * (3.0 - 2.0 * fade), natural)
+        let current_v = if voiced { note } else { 0.0 }
+        let selected_v = if voiced && enabled && snap > 0.0 { p.key } else { 0.0 }
+        let cents_v = correction * 100.0 * p.voice
+        let deviation_v = if voiced && enabled { (note - p.key) * 100.0 } else { 0.0 }
+        ctx.tap(2u64, current_v, current_v)
+        ctx.tap(3u64, selected_v, selected_v)
+        ctx.tap(4u64, cents_v, cents_v)
+        ctx.tap(5u64, deviation_v, deviation_v)
+
+        // PSOLA / quadrature-fundamental resynthesis.
+        let ratio = ratio_for(mud.clamp(correction + transpose, -12.0, 12.0))
+        let local_shift = mud.clamp((1.4 - std.f64.abs(correction + transpose)) / 0.65, 0.0, 1.0)
+        let color_rate = ratio_for(formant) + (ratio - 1.0) * local_shift
+        let drift = 1.0 - color_rate
+        let next = p.phase + ratio / cycle
+        let wrap = next >= 1.0
+        let clear = p.voice < 0.01
+        let remaining = if wrap { (next - 1.0) * cycle / ratio * (1.0 - ratio) } else { 0.0 }
+        let delta = p.slip + (1.0 - ratio) - remaining
+        let margin = std.f64.max(0.0, -drift) * 2.0 * cycle / ratio
+        let age = p.right_age + delta - p.tone_slip - margin
+        let aligned = margin + age - std.f64.floor(age / cycle) * cycle
+        p.phase = if clear { 0.0 } else { next - std.f64.floor(next) }
+        p.slip = if clear { 0.0 } else if wrap { remaining } else { delta }
+        p.tone_slip = if clear { 0.0 } else if wrap { drift } else { p.tone_slip + drift }
+        p.left_age = if clear { 0.0 } else { std.f64.max(0.0, (if wrap { p.right_age } else { p.left_age }) + drift) }
+        p.right_age = if clear { 0.0 } else { std.f64.max(0.0, (if wrap { aligned } else { p.right_age }) + drift) }
+
+        p.frequency = if clear { 1.0 / cycle } else { mud.lerp(p.frequency, 1.0 / cycle, p.c_freq) }
+        let angle = mud.TAU * p.frequency
+        let cs = std.f64.cos(angle)
+        let sn = std.f64.sin(angle)
+        let prediction = p.real * cs - p.quad * sn
+        let quadrature = p.real * sn + p.quad * cs
+        p.real = if clear { 0.0 } else { prediction + (clean - prediction) * (3.0 * p.frequency) }
+        p.quad = if clear { 0.0 } else { quadrature }
+
+        let interval = (p.left_age - p.right_age) * p.frequency
+        p.turns = if clear { 0.0 } else if wrap { std.f64.round(1.0 - color_rate / ratio - interval) } else { p.turns }
+        let sweep = interval + p.turns
+        let rotation = -p.left_age * p.frequency + p.phase * sweep
+        let fundamental = p.real * std.f64.cos(mud.TAU * rotation) - p.quad * std.f64.sin(mud.TAU * rotation)
+        let prior = p.real * std.f64.cos(angle * p.left_age) + p.quad * std.f64.sin(angle * p.left_age)
+        let following = p.real * std.f64.cos(angle * p.right_age) + p.quad * std.f64.sin(angle * p.right_age)
+
+        let a_index = std.f64.max(1.0, std.f64.floor(p.left_age))
+        let at = p.left_age - a_index
+        let a_line = p.source.read_samples(std.f64.max(1.0, p.left_age) + 1.0) + std.f64.min(0.0, p.left_age - 1.0) * recent_slope
+        let a_curve = p.curvature.read_samples(a_index + (1.0 + at) / 3.0)
+        let a = a_line - 0.5 * at * (1.0 - at) * a_curve
+
+        let b_index = std.f64.max(1.0, std.f64.floor(p.right_age))
+        let bt = p.right_age - b_index
+        let b_line = p.source.read_samples(std.f64.max(1.0, p.right_age) + 1.0) + std.f64.min(0.0, p.right_age - 1.0) * recent_slope
+        let b_curve = p.curvature.read_samples(b_index + (1.0 + bt) / 3.0)
+        let b = b_line - 0.5 * bt * (1.0 - bt) * b_curve
+
+        let texture = mud.lerp(a - prior, b - following, p.phase)
+        let corrected = fundamental + mud.lerp(texture, clean - p.real, p.breath)
+
+        p.lock = mud.lerp(p.lock, if voiced && enabled { 1.0 } else { 0.0 }, p.c_mix)
+        p.wet = mud.lerp(p.wet, p.lock, p.c_mix)
+        let active = std.f64.min(1.0, snap + std.f64.abs(transpose) * 100.0 + std.f64.abs(formant) * 100.0)
+
+        p.center_power = mud.lerp(p.center_power, mono * mono, p.c_pan)
+        let alpha = p.c_pan / std.f64.max(1.0e-12, p.center_power)
+        let gradient = ((l - r) * 0.5 - p.balance * mono) * mono * alpha
+        let step = gradient + p.residual
+        let next_balance = mud.clamp(p.balance + step, -1.0, 1.0)
+        p.residual = if std.f64.abs(next_balance) < 1.0 { step - (next_balance - p.balance) } else { 0.0 }
+        p.balance = next_balance
+        p.quiet = if l == 0.0 && r == 0.0 { p.quiet + 1.0 } else { 0.0 }
+        let change = if power == 0.0 || p.quiet >= 2.0 { 0.0 } else { (corrected - clean) * p.wet * active }
+        ctx.left = l + (1.0 + p.balance) * change
+        ctx.right = r + (1.0 - p.balance) * change
+    }
+}

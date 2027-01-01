@@ -22,16 +22,17 @@ for tag in v0.1.2 Other-v0.1.2 ../PitchPlease-v0.1.2; do
   reject 'Unknown plugin' bash scripts/release.sh plan "$tag"
 done
 
-mkdir -p "$work"/{scripts/sdk,PitchPlease,sdk/host,bin}
+mkdir -p "$work"/{scripts/sdk,PitchPlease/src,sdk/scripts,bin}
 cp scripts/release.sh "$work/scripts/"
 cd "$work"
-printf "MUD_REV=HEAD\nVIEW_REV=HEAD\n" > scripts/sdk/versions.sh
+printf "MUD_VERSION=0.0.3\nMUD_REV=HEAD\n" > scripts/sdk/versions.sh
 printf 'version = "1.2.3"\n' > PitchPlease/mud.toml
+printf 'version: "1.2.3",\n' > PitchPlease/src/plugin.blood
 touch README.md LICENSE AGPL-3.0.txt
 printf 'SDK archive fixture' > juce
-cat > sdk/host/Bootstrap.cmake <<EOF
+cat > sdk/scripts/desktop-sdk.cmake <<EOF
 set(rev 0123456789abcdef0123456789abcdef01234567)
-fetch(JUCE "fixture"
+stage(JUCE JUCE.tar.gz "fixture"
     $(shasum -a 256 juce | awk '{print $1}')
     "fixture" CMakeLists.txt)
 EOF
@@ -45,7 +46,7 @@ chmod +x bin/curl
 export PATH="$PWD/bin:$PATH"
 for repo in . sdk; do
   git -C "$repo" init -q
-  if [[ $repo == . ]]; then git add PitchPlease scripts README.md LICENSE AGPL-3.0.txt; else git -C sdk add host; fi
+  if [[ $repo == . ]]; then git add PitchPlease scripts README.md LICENSE AGPL-3.0.txt; else git -C sdk add scripts; fi
   git -C "$repo" -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm fixture
 done
 
@@ -55,9 +56,7 @@ package() {
   mkdir -p "$folder" "$contents/Resources"
   cp LICENSE AGPL-3.0.txt PitchPlease/
   printf '{"Version":"%s",}' "${2:-1.2.3}" > "$contents/Resources/moduleinfo.json"
-  local validator=pluginval
-  if [[ $target == linux-arm64 ]]; then validator="MUD VST3 probe"; fi
-  printf '{"ok":true,"message":"validated /tmp/PitchPlease.vst3 with %s"}' "$validator" > "$folder/validation.json"
+  printf '{"ok":true,"output":"/tmp/PitchPlease","validated":true}' > "$folder/validation.json"
   case "$target" in
     macos-arm64)
       for ext in vst3 component app; do
@@ -85,7 +84,7 @@ package() {
 for target in macos-arm64 windows-x64 linux-x64 linux-arm64; do package "$target"; done
 bash scripts/release.sh assemble PitchPlease-v1.2.3
 (cd dist && shasum -a 256 -c SHA256SUMS)
-[[ $(wc -l < dist/SHA256SUMS) -eq 8 ]]
+[[ $(wc -l < dist/SHA256SUMS) -eq 7 ]]
 grep -Fq 'PitchPlease-1.2.3-windows-x64.zip' notes.md
 rm -rf dist
 package windows-x64 1.2.4

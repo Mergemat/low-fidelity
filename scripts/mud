@@ -1,6 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/setup.sh >&2
-source scripts/sdk/env.sh
-exec "$MUD_CLI" "$@"
+if [[ -n ${MUD_CLI:-} ]]; then
+  exec "$MUD_CLI" "$@"
+fi
+if command -v mud >/dev/null 2>&1; then
+  exec mud "$@"
+fi
+src=${MUD_SOURCE:-../mud}
+if [[ -x $src/mud ]]; then
+  exec "$src/mud" "$@"
+fi
+echo 'Install MUD 0.0.3 (https://mud.omarov.sh/) or set MUD_CLI / MUD_SOURCE' >&2
+exit 1

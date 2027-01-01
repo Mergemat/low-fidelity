@@ -1,0 +1,437 @@
+namespace plugin
+
+// Causal normalized autocorrelation pitch tracker on a decimated stream,
+// bounded 6-octave scale bitmask lookup, and mono last-note-priority MIDI tracker.
+// All working buffers are preallocated as Vecs in new()/prepare() so `PitchPlease`
+// stays tiny when moved across the FFI boundary and performs zero allocations on
+// the audio thread.
+
+const TRACKER_MASK: u64 = 511u64
+const TRACKER_RING_LEN: u64 = 512u64
+const TRACKER_CAP: u64 = 256u64
+
+pub struct PitchTracker {
+    ring: Vec<f64>
+    score: Vec<f64>
+    sum_xy: Vec<f64>
+    sum_energy: Vec<f64>
+    new_xy: Vec<f64>
+    new_energy: Vec<f64>
+    suffix: Vec<f64>
+    ptr: u64
+    skip: u64
+    decimate: u64
+    length: u64
+    count: u64
+    since: u64
+    hop: u64
+    limit: u64
+    rate: f64
+    highpass: f64
+    lowpass: f64
+    dc: f64
+    p0: f64
+    p1: f64
+    p2: f64
+    p3: f64
+    pub hz: f64
+    pub confidence: f64
+    trend: f64
+    raw_hz: f64
+    live: i64
+    idle: i64
+}
+
+pub fn PitchTracker.new() -> PitchTracker {
+    PitchTracker {
+        ring: Vec.filled(TRACKER_RING_LEN, 0.0),
+        score: Vec.filled(TRACKER_CAP, 0.0),
+        sum_xy: Vec.filled(TRACKER_CAP, 0.0),
+        sum_energy: Vec.filled(TRACKER_CAP, 0.0),
+        new_xy: Vec.filled(TRACKER_CAP, 0.0),
+        new_energy: Vec.filled(TRACKER_CAP, 0.0),
+        suffix: Vec.filled(209u64, 0.0),
+        ptr: 0u64,
+        skip: 0u64,
+        decimate: 1u64,
+        length: 1u64,
+        count: 0u64,
+        since: 0u64,
+        hop: 1u64,
+        limit: 0u64,
+        rate: 0.0,
+        highpass: 0.0,
+        lowpass: 0.0,
+        dc: 0.0,
+        p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0,
+        hz: 0.0,
+        confidence: 0.0,
+        trend: 0.0,
+        raw_hz: 0.0,
+        live: 0i64,
+        idle: 999i64,
+    }
+}
+
+pub fn PitchTracker.reset(mut tr: PitchTracker, sr: f64) {
+    for i in 0..TRACKER_RING_LEN { tr.ring[i] = 0.0 }
+    for i in 0..TRACKER_CAP {
+        tr.score[i] = 0.0
+        tr.sum_xy[i] = 0.0
+        tr.sum_energy[i] = 0.0
+        tr.new_xy[i] = 0.0
+        tr.new_energy[i] = 0.0
+    }
+    for i in 0..209u64 { tr.suffix[i] = 0.0 }
+    tr.ptr = 0u64
+    tr.skip = 0u64
+    tr.count = 0u64
+    tr.since = 0u64
+    tr.dc = 0.0
+    tr.p0 = 0.0; tr.p1 = 0.0; tr.p2 = 0.0; tr.p3 = 0.0
+    tr.hz = 0.0
+    tr.confidence = 0.0
+    tr.trend = 0.0
+    tr.raw_hz = 0.0
+    tr.live = 0i64
+    tr.idle = 999i64
+
+    let safe_sr = if sr > 0.0 { sr } else { 48000.0 }
+    let dec = std.f64.floor(safe_sr / 12000.0 + 0.5).to_i64()
+    tr.decimate = if dec < 1i64 { 1u64 } else { dec.to_u64() }
+    tr.rate = safe_sr / tr.decimate.to_f64()
+    tr.highpass = 1.0 - std.f64.exp(-220.0 / safe_sr)
+    tr.lowpass = 1.0 - std.f64.exp(-15080.0 / safe_sr)
+    let len_raw = std.f64.floor(tr.rate * 0.012).to_i64()
+    let len_clamped = if len_raw < 16i64 { 16i64 } else if len_raw > 208i64 { 208i64 } else { len_raw }
+    tr.length = len_clamped.to_u64()
+    let lim_raw = std.f64.floor(tr.rate / 65.0).to_i64() + 3i64
+    let max_lim = (TRACKER_CAP - 2u64).to_i64()
+    let lim_clamped = if lim_raw < 4i64 { 4i64 } else if lim_raw > max_lim { max_lim } else { lim_raw }
+    tr.limit = lim_clamped.to_u64()
+    let hop_raw = std.f64.floor(tr.rate * 0.0015).to_i64()
+    tr.hop = if hop_raw < 1i64 { 1u64 } else { hop_raw.to_u64() }
+}
+
+// Refine the best lag only. Minimize the error against an 8-point
+// fractional delay, avoiding the bias of a parabola on upper notes.
+fn PitchTracker.refine(tr: PitchTracker, period: f64) -> f64 {
+    let base = std.f64.floor(period).to_i64()
+    if base < 4i64 || base + tr.length.to_i64() + 6i64 > TRACKER_MASK.to_i64() {
+        return period
+    }
+    let weights: [f64; 8] = [0.0; 8]
+    for ji in 0..8u64 {
+        let j = ji.to_i64() - 3i64
+        let w = 1.0
+        for ki in 0..8u64 {
+            let k = ki.to_i64() - 3i64
+            if k != j {
+                w *= (period - base.to_f64() - k.to_f64()) / (j - k).to_f64()
+            }
+        }
+        weights[ji] = w
+    }
+    let slope = 0.0
+    let power = 0.0
+    let err = 0.0
+    let grad = 0.0
+    let live_end = tr.live - base - 8i64
+    let end = if tr.length.to_i64() < live_end { tr.length.to_i64() } else { live_end }
+    if end < 9i64 { return period }
+    let ptr_i = tr.ptr.to_i64()
+    for i in 2..end.to_u64() {
+        let ii = i.to_i64()
+        let delayed = 0.0
+        for ji in 0..8u64 {
+            let j = ji.to_i64() - 3i64
+            let idx = (ptr_i - ii - base - j).to_u64() & TRACKER_MASK
+            delayed += weights[ji] * tr.ring[idx]
+        }
+        let prev_idx = (ptr_i - ii - 1i64).to_u64() & TRACKER_MASK
+        let next_idx = (ptr_i - ii + 1i64).to_u64() & TRACKER_MASK
+        let cur_idx = (ptr_i - ii).to_u64() & TRACKER_MASK
+        let gradient = 0.5 * (tr.ring[prev_idx] - tr.ring[next_idx])
+        let diff = tr.ring[cur_idx] - delayed
+        err += diff
+        grad += gradient
+        power += gradient * gradient
+        slope += gradient * diff
+    }
+    if end < tr.length.to_i64() {
+        let denom = (end - 2i64).to_f64()
+        slope -= err * grad / denom
+        power -= grad * grad / denom
+        return period + mud.clamp(slope / (power + 1.0e-20), -1.25, 1.25)
+    }
+    period + mud.clamp(slope / (power + 1.0e-20), -0.1, 0.1)
+}
+
+fn PitchTracker.detect(mut tr: PitchTracker, lo: f64, hi: f64) {
+    let low_i = std.f64.floor(tr.rate / 1500.0).to_i64() - 1i64
+    let low = if low_i < 2i64 { 2u64 } else { low_i.to_u64() }
+    let high_raw = std.f64.floor(tr.rate / 65.0).to_i64() + 1i64
+    let lim_m1 = (tr.limit - 1u64).to_i64()
+    let high = if high_raw > lim_m1 { lim_m1.to_u64() } else if high_raw < low.to_i64() { low } else { high_raw.to_u64() }
+
+    let attack = tr.live < high.to_i64() + tr.length.to_i64() + 2i64
+    let ptr_i = tr.ptr.to_i64()
+    if attack {
+        tr.suffix[0u64] = 0.0
+        for n in 0..tr.length {
+            let idx = (ptr_i - n.to_i64() - 1i64).to_u64() & TRACKER_MASK
+            let z = tr.ring[idx]
+            tr.suffix[n + 1u64] = tr.suffix[n] + z * z
+        }
+    }
+
+    let k_start = low - 1u64
+    let k_end = high + 1u64
+    let min_power = tr.length.to_f64() * 1.0e-9
+    let len_i = tr.length.to_i64()
+    for k in k_start..=k_end {
+        let power = tr.sum_energy[k]
+        if attack {
+            let overlap = tr.live - k.to_i64()
+            if overlap < len_i {
+                let min_ov = (2i64 * k.to_i64()) / 5i64
+                let req = if min_ov > 18i64 { min_ov } else { 18i64 }
+                if overlap < req {
+                    tr.score[k] = 0.0
+                    continue
+                }
+                let ov_u = if overlap > 0i64 { overlap.to_u64() } else { 0u64 }
+                power -= tr.suffix[tr.length] - tr.suffix[ov_u]
+            }
+        }
+        tr.score[k] = if power > min_power { 2.0 * tr.sum_xy[k] / power } else { 0.0 }
+    }
+
+    let best = 0.0
+    let period = 0.0
+    let peak = 0.0
+    let hz_over_rate = tr.hz / tr.rate
+    for k in low..=high {
+        let a = tr.score[k - 1u64]
+        let b = tr.score[k]
+        let d = tr.score[k + 1u64]
+        if attack {
+            let rem = tr.live - k.to_i64()
+            let min_ov = (2i64 * k.to_i64()) / 5i64
+            let req = if min_ov > 18i64 { min_ov } else { 18i64 }
+            if rem <= req + 2i64 || (rem < len_i && b < 0.89) {
+                continue
+            }
+        }
+        if b < 0.33 || b <= a || b < d { continue }
+        let x = 0.5 * (d - a) / (2.0 * b - a - d)
+        let lag = k.to_f64() + x
+        let quality = std.f64.min(1.0, b + 0.25 * x * (d - a))
+        let distance = std.f64.abs(lag * hz_over_rate - 1.0)
+        let merit = quality + 0.055 * std.f64.max(0.0, 1.0 - distance * 9.0)
+        if merit > best + 0.072 {
+            best = merit
+            period = lag
+            peak = quality
+        }
+    }
+
+    tr.confidence = 0.0
+    if period > 0.0 {
+        if peak > 0.9 { period = tr.refine(period) }
+        let candidate = tr.rate / period
+        if candidate >= lo * 0.999 && candidate <= hi * 1.001 {
+            let step = if tr.raw_hz > 0.0 { (candidate - tr.raw_hz) / tr.raw_hz } else { 0.0 }
+            if attack || std.f64.abs(step) > 0.035 || peak < 0.8 || tr.raw_hz <= 0.0 {
+                tr.trend = 0.0
+            } else {
+                tr.trend = tr.trend * 0.78 + 0.22 * step
+            }
+            tr.raw_hz = candidate
+            let ahead = 0.5 * (period + tr.length.to_f64()) / tr.hop.to_f64()
+            let hi_bound = std.f64.max(lo, hi)
+            tr.hz = mud.clamp(candidate * (1.0 + mud.clamp(0.4 * ahead * tr.trend, -0.02, 0.02)), lo, hi_bound)
+            tr.confidence = peak
+        }
+    }
+    if tr.confidence == 0.0 {
+        tr.raw_hz = 0.0
+        tr.trend = 0.0
+    }
+}
+
+pub fn PitchTracker.push(mut tr: PitchTracker, sample: f64, lo: f64, hi: f64) -> f64 {
+    tr.dc += tr.highpass * (sample - tr.dc)
+    let x = sample - tr.dc
+    let lp = tr.lowpass
+    tr.p0 += lp * (x - tr.p0)
+    tr.p1 += lp * (tr.p0 - tr.p1)
+    tr.p2 += lp * (tr.p1 - tr.p2)
+    tr.p3 += lp * (tr.p2 - tr.p3)
+    x = tr.p3
+    tr.skip += 1u64
+    if tr.skip < tr.decimate { return tr.hz }
+    tr.skip = 0u64
+
+    if std.f64.abs(x) > 1.0e-5 {
+        if tr.idle > tr.limit.to_i64() + tr.length.to_i64() {
+            tr.live = 0i64
+            tr.trend = 0.0
+            tr.raw_hz = 0.0
+        }
+        tr.idle = 0i64
+    } else if tr.idle < 1024i64 {
+        tr.idle += 1i64
+    }
+    if tr.live < 1024i64 { tr.live += 1i64 }
+
+    let ptr = tr.ptr
+    let old_base = (ptr + TRACKER_RING_LEN - tr.length) & TRACKER_MASK
+    let old = tr.ring[old_base]
+    tr.ring[ptr] = x
+    let old_sq = old * old
+    let x_sq = x * x
+    let lim = tr.limit
+    for k in 1..=lim {
+        let y = tr.ring[(ptr + TRACKER_RING_LEN - k) & TRACKER_MASK]
+        let past = tr.ring[(old_base + TRACKER_RING_LEN - k) & TRACKER_MASK]
+        let xy = x * y
+        let energy = x_sq + y * y
+        tr.sum_xy[k] += xy - old * past
+        tr.sum_energy[k] += energy - (old_sq + past * past)
+        tr.new_xy[k] += xy
+        tr.new_energy[k] += energy
+    }
+    tr.count += 1u64
+    if tr.count == tr.length {
+        tr.count = 0u64
+        for k in 1..=lim {
+            tr.sum_xy[k] = tr.new_xy[k]
+            tr.sum_energy[k] = tr.new_energy[k]
+            tr.new_xy[k] = 0.0
+            tr.new_energy[k] = 0.0
+        }
+    }
+    tr.ptr = (ptr + 1u64) & TRACKER_MASK
+    tr.since += 1u64
+    if tr.since >= tr.hop {
+        tr.since = 0u64
+        tr.detect(mud.clamp(lo, 65.0, 1500.0), mud.clamp(hi, 65.0, 1500.0))
+    }
+    tr.hz
+}
+
+// Highest set bit index of a non-zero 12-bit integer.
+fn highest_bit_index(v: u64) -> i64 {
+    let bit = v
+    let n = 0i64
+    if bit >= 256u64 { bit = bit >> 8; n += 8i64 }
+    if bit >= 16u64 { bit = bit >> 4; n += 4i64 }
+    if bit >= 4u64 { bit = bit >> 2; n += 2i64 }
+    if bit >= 2u64 { n += 1i64 }
+    n
+}
+
+// Bounded 6-octave scale search starting at C1 (MIDI 24).
+// Returns the nearest enabled MIDI note or -1 if all masks are empty.
+pub fn closest_key(pitch: f64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
+    let masks: [f64; 6] = [a, b, c, d, e, f]
+    let base = 24i64
+    let q = mud.clamp(pitch, 0.0, 127.0)
+    let qi = std.f64.floor(q).to_i64()
+    let below = -1i64
+    for i in 0..6u64 {
+        let start = base + i.to_i64() * 12i64
+        if start > 127i64 { break }
+        let bits = std.f64.floor(mud.clamp(masks[i], 0.0, 4095.0) + 0.5).to_u64()
+        if start > 116i64 {
+            let cap = (1u64 << (128i64 - start).to_u64()) - 1u64
+            bits = bits & cap
+        }
+        if bits == 0u64 { continue }
+        let raw_split = qi - start + 1i64
+        let split = if raw_split < 0i64 { 0u64 } else if raw_split > 12i64 { 12u64 } else { raw_split.to_u64() }
+        let low_mask = (1u64 << split) - 1u64
+        let low = bits & low_mask
+        if low != 0u64 {
+            below = start + highest_bit_index(low)
+        }
+        let high = bits ^ low
+        if high != 0u64 {
+            let lsb = lowest_bit_u64(high)
+            let above = start + highest_bit_index(lsb)
+            if below >= 0i64 && q - below.to_f64() < above.to_f64() - q {
+                return below.to_f64()
+            }
+            return above.to_f64()
+        }
+    }
+    below.to_f64()
+}
+
+@overflow(wrap)
+fn lowest_bit_u64(x: u64) -> u64 {
+    x & (0u64 - x)
+}
+
+// Monophonic last-note-priority MIDI target tracker matching MUD's NoteBank(1).
+pub struct MonoVoice {
+    prev_vel: Vec<f64>
+    order: Vec<u64>
+    serial: u64
+    active_key: i64
+    active_vel: f64
+}
+
+pub fn MonoVoice.new() -> MonoVoice {
+    MonoVoice {
+        prev_vel: Vec.filled(128u64, 0.0),
+        order: Vec.filled(128u64, 0u64),
+        serial: 0u64,
+        active_key: 0i64,
+        active_vel: 0.0,
+    }
+}
+
+pub fn MonoVoice.reset(mut mv: MonoVoice) {
+    for k in 0..128u64 {
+        mv.prev_vel[k] = 0.0
+        mv.order[k] = 0u64
+    }
+    mv.serial = 0u64
+    mv.active_key = 0i64
+    mv.active_vel = 0.0
+}
+
+pub fn MonoVoice.update(mut mv: MonoVoice, ctx: mud.Frame) -> f64 {
+    let best_key = -1i64
+    let best_ord = 0u64
+    let best_vel = 0.0
+    for k in 0..128u64 {
+        let v = ctx.note(k)
+        let prev = mv.prev_vel[k]
+        if v > 0.0 {
+            if prev <= 0.0 {
+                mv.serial += 1u64
+                mv.order[k] = mv.serial
+            }
+            mv.prev_vel[k] = v
+            let ord = mv.order[k]
+            if ord > best_ord {
+                best_ord = ord
+                best_key = k.to_i64()
+                best_vel = v
+            }
+        } else if prev > 0.0 {
+            mv.prev_vel[k] = 0.0
+            mv.order[k] = 0u64
+        }
+    }
+    if best_key >= 0i64 {
+        mv.active_key = best_key
+        mv.active_vel = best_vel
+    } else {
+        mv.active_vel = 0.0
+    }
+    mv.active_key.to_f64() + 0.5 * mv.active_vel
+}

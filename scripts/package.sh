@@ -20,10 +20,10 @@ mkdir "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-entry="$plugin/Sound.mud"
-scripts/mud test "$entry"
-scripts/build.sh "$plugin" "$work/$plugin"
-scripts/mud validate "$entry" --dist "$work/$plugin" --json > "$out/validation.json"
+scripts/mud check "$plugin"
+scripts/mud lint "$plugin"
+scripts/mud test "$plugin"
+scripts/mud build "$plugin" --out "$work/$plugin" --jobs "${CMAKE_BUILD_PARALLEL_LEVEL:-6}" --validate --json > "$out/validation.json"
 cp LICENSE AGPL-3.0.txt "$work/$plugin/"
 archive="$plugin-$target.zip"
 case "$target" in
@@ -39,7 +39,10 @@ case "$target" in
     archive="$plugin-$target.tar.gz"
     tar -czf "$out/$archive" -C "$work" "$plugin" ;;
 esac
-(cd "$out" && node -e '
-  const hash = require("node:crypto").createHash("sha256")
-  console.log(hash.update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))
-' "$archive" > "$target.sha256")
+(cd "$out" && {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$archive"
+  else
+    shasum -a 256 "$archive"
+  fi
+} | awk '{print $1}' > "$target.sha256")

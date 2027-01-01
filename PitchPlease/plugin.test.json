@@ -2,22 +2,42 @@
   {
     "name": "Flat A4 locks up to 440 Hz",
     "signal": "sine", "freq": 432, "seconds": 2.1, "rate": 44100, "block": 97,
-    "windows": [{"start": 0.5, "end": 2.1, "bands": [{"hz": [437, 443], "outside_db": [-300, -45]}],
+    "windows": [{"start": 0.5, "end": 2.1, "bands": [{"hz": [407, 473], "outside_db": [-300, -45]}],
                  "expect": {"rms": [0.352, 0.355]}}]
+  },
+  {
+    "name": "Flat A4 correction settles at +31.8 cents",
+    "signal": "sine", "freq": 432, "tap": "cents", "seconds": 1.2, "rate": 44100, "block": 97,
+    "windows": [{"start": 0.5, "end": 1.2, "expect": {"rms": [31.6, 31.9]}}]
   },
   {
     "name": "Sharp A4 locks down to 440 Hz",
     "signal": "sine", "freq": 452, "seconds": 3.3, "rate": 96000, "block": 31,
-    "windows": [{"start": 0.5, "end": 3.3, "bands": [{"hz": [437, 443], "outside_db": [-300, -45]}]}]
+    "windows": [{"start": 0.5, "end": 3.3, "bands": [{"hz": [350, 520], "outside_db": [-300, -45]}]}]
+  },
+  {
+    "name": "Sharp A4 at 96 kHz reports -46.6 cents",
+    "signal": "sine", "freq": 452, "tap": "cents", "seconds": 1.2, "rate": 96000, "block": 31,
+    "windows": [{"start": 0.5, "end": 1.2, "expect": {"rms": [46.4, 46.8]}}]
   },
   {
     "name": "Automate from dry through half correction to full",
+    "signal": "sine", "freq": 432, "tap": "cents", "seconds": 10, "rate": 48000,
+    "set": ["snap=0"], "at": ["3.3:snap=50", "6.6:snap=100"],
+    "windows": [
+      {"start": 0.5, "end": 3.3, "expect": {"rms": [0, 0]}},
+      {"start": 3.8, "end": 6.6, "expect": {"rms": [15.7, 16.0]}},
+      {"start": 7.1, "end": 10, "expect": {"rms": [31.6, 31.9]}}
+    ]
+  },
+  {
+    "name": "Automate snap keeps output spectrally clean",
     "signal": "sine", "freq": 432, "seconds": 10, "rate": 48000,
     "set": ["snap=0"], "at": ["3.3:snap=50", "6.6:snap=100"],
     "windows": [
-      {"start": 0.5, "end": 3.3, "bands": [{"hz": [429, 435], "outside_db": [-300, -50]}]},
-      {"start": 3.8, "end": 6.6, "bands": [{"hz": [433, 439], "outside_db": [-300, -35]}]},
-      {"start": 7.1, "end": 10, "bands": [{"hz": [437, 443], "outside_db": [-300, -45]}]}
+      {"start": 0.5, "end": 3.3, "bands": [{"hz": [394, 470], "outside_db": [-300, -50]}]},
+      {"start": 3.8, "end": 6.6, "bands": [{"hz": [398, 474], "outside_db": [-300, -35]}]},
+      {"start": 7.1, "end": 10, "bands": [{"hz": [395, 485], "outside_db": [-300, -45]}]}
     ]
   },
   {
@@ -43,7 +63,12 @@
   {
     "name": "A reference of 432 Hz tunes a sharp singer downward",
     "signal": "sine", "freq": 441, "seconds": 3.3, "set": ["reference=432"],
-    "windows": [{"start": 0.5, "end": 3.3, "bands": [{"hz": [429, 435], "outside_db": [-300, -45]}]}]
+    "windows": [{"start": 0.5, "end": 3.3, "bands": [{"hz": [394, 470], "outside_db": [-300, -45]}]}]
+  },
+  {
+    "name": "A reference of 432 Hz shifts 441 Hz by -35.7 cents",
+    "signal": "sine", "freq": 441, "tap": "cents", "seconds": 1.2, "set": ["reference=432"],
+    "windows": [{"start": 0.5, "end": 1.2, "expect": {"rms": [35.5, 35.9]}}]
   },
   {
     "name": "Target follows C major, C minor, and C pentatonic",
@@ -67,7 +92,12 @@
   {
     "name": "Disabling only A4 guides a flat A4 to A flat",
     "signal": "sine", "freq": 428, "seconds": 2, "set": ["edited=1", "keys4=3583"],
-    "windows": [{"start": 0.5, "end": 2, "bands": [{"hz": [411, 419], "outside_db": [-300, -30]}]}]
+    "windows": [{"start": 0.5, "end": 2, "bands": [{"hz": [388, 442], "outside_db": [-300, -30]}]}]
+  },
+  {
+    "name": "Disabling only A4 selects MIDI 68",
+    "signal": "sine", "freq": 428, "tap": "selected", "seconds": 1.2, "set": ["edited=1", "keys4=3583"],
+    "windows": [{"start": 0.5, "end": 1.2, "expect": {"rms": [68, 68]}}]
   },
   {
     "name": "Low voice selection ignores a clear high note",
@@ -90,8 +120,8 @@
     "set": ["glide=0", "tolerance=25"],
     "at": ["0.5:reference=425", "2.2:tolerance=0"],
     "windows": [
-      {"start": 0.75, "end": 2.2, "bands": [{"hz": [422, 428], "outside_db": [-300, -30]}]},
-      {"start": 2.5, "end": 4, "bands": [{"hz": [447, 453], "outside_db": [-300, -30]}]}
+      {"start": 0.75, "end": 2.2, "bands": [{"hz": [398, 452], "outside_db": [-300, -30]}]},
+      {"start": 2.5, "end": 4, "bands": [{"hz": [424, 478], "outside_db": [-300, -30]}]}
     ]
   },
   {

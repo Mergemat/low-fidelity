@@ -23,6 +23,10 @@ plan() {
     }' "$plugin/mud.toml") || fail "Invalid version in $plugin/mud.toml"
   [[ $version =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]] || fail "Invalid version in $plugin/mud.toml"
   [[ $tag == "$plugin-v$version" ]] || fail "Expected $plugin-v$version, got $tag"
+  if [[ -f $plugin/src/plugin.blood ]]; then
+    grep -Eq "^[[:space:]]*version:[[:space:]]*\"$version\"," "$plugin/src/plugin.blood" ||
+      fail "PluginSpec version in $plugin/src/plugin.blood does not match $version"
+  fi
 }
 
 check_product() {
@@ -45,10 +49,8 @@ check_product() {
   local package="$folder/$plugin-$target.$suffix"
   [[ -s $package && -s $folder/$target.sha256 ]] || fail "Missing package or checksum for $target"
   [[ $(digest "$package") == "$(tr -d '[:space:]' < "$folder/$target.sha256")" ]] || fail "Checksum mismatch for $package"
-  jq -e --arg plugin "$plugin" --arg target "$target" '
-    .ok == true and (.message | startswith("validated ") and
-      endswith($plugin + ".vst3 with " + (if $target == "linux-arm64" then "MUD VST3 probe" else "pluginval" end)))
-  ' "$folder/validation.json" >/dev/null || fail "Missing native validation for $target"
+  jq -e '.ok == true and .validated == true' "$folder/validation.json" >/dev/null ||
+    fail "Missing native validation for $target"
 
   if [[ $suffix == zip ]]; then
     names=$(unzip -Z1 "$package") || fail "Cannot read $package"
@@ -88,10 +90,9 @@ assemble() {
   done
   git archive --format=tar.gz --prefix="$plugin-$version/" -o "dist/$plugin-$version-source.tar.gz" HEAD -- "$plugin" scripts README.md LICENSE AGPL-3.0.txt
   git -C sdk archive --format=tar.gz --prefix=MUD/ -o "$PWD/dist/MUD-source.tar.gz" "$MUD_REV"
-  git -C sdk archive --format=tar.gz --prefix=MUD-view/ -o "$PWD/dist/MUD-view-source.tar.gz" "$VIEW_REV"
 
-  pin=$(sed -nE 's/^set\(rev ([0-9a-f]{40})\)$/\1/p' sdk/host/Bootstrap.cmake)
-  expected=$(sed -n '/^fetch(JUCE /{n;p;}' sdk/host/Bootstrap.cmake | tr -d '[:space:]')
+  pin=$(sed -nE 's/^set\(rev ([0-9a-f]{40})\)$/\1/p' sdk/scripts/desktop-sdk.cmake)
+  expected=$(sed -n '/^stage(JUCE /{n;p;}' sdk/scripts/desktop-sdk.cmake | tr -d '[:space:]')
   [[ $pin =~ ^[0-9a-f]{40}$ && $expected =~ ^[0-9a-f]{64}$ ]] || fail "Missing JUCE pin"
   url="https://codeload.github.com/juce-framework/JUCE/tar.gz/$pin"
   curl -fsSL --retry 3 "$url" -o dist/JUCE-source.tar.gz

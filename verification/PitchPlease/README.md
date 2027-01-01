@@ -3,9 +3,9 @@
 Run the plugin tests from the repository root. Use a fresh output folder for renders.
 
 ```sh
-scripts/mud test PitchPlease/Sound.mud
-scripts/mud bench PitchPlease/Sound.mud --automate --rate 48000 --block 64 --iterations 20000
-scripts/mud bench PitchPlease/Sound.mud --automate --rate 96000 --block 32 --iterations 20000
+scripts/mud test PitchPlease
+scripts/mud bench PitchPlease --automate --rate 48000 --block 64 --iterations 20000
+scripts/mud bench PitchPlease --automate --rate 96000 --block 32 --iterations 20000
 ```
 
 For an existing recording, keep the lead-in to the passage you want to inspect.
@@ -15,7 +15,7 @@ consonants and changes of key. A pitch estimate alone cannot tell you how a
 voice sounds.
 
 ```sh
-scripts/mud render audition PitchPlease/Sound.mud --input dry.wav --out out/pitch-audition
+scripts/mud audition PitchPlease --input dry.wav --out out/pitch-audition
 ```
 
 See the [earlier note selection and transition measurements](arrival.md),
@@ -27,7 +27,7 @@ See the [earlier note selection and transition measurements](arrival.md),
 
 The reports describe the signals, settings and limitations of earlier
 experiments. The built-in suite covers the cases in
-[Sound.test.json](../../PitchPlease/Sound.test.json). It does not rerun the
+[plugin.test.json](../../PitchPlease/plugin.test.json). It does not rerun the
 historical dataset or third-party plugin comparisons.
 
 ## Optimized stereo build
@@ -39,8 +39,7 @@ The current DSP computes one pitch contour for both channels and projects the co
 After building, test the two sliders and host automation in the native editor.
 
 ```sh
-scripts/build.sh PitchPlease out/PitchPlease
-scripts/mud validate PitchPlease/Sound.mud --dist out/PitchPlease
+scripts/mud build PitchPlease --out out/PitchPlease --validate
 ```
 
 The optional [native host](host/main.cpp) times a packaged VST3 on macOS.
