@@ -1,5 +1,0 @@
-version = "0.1.4"
-vendor = "Low Fidelity"
-kind = "instrument"
-presets = "presets.json"
-sample = "Porcelain.wav"

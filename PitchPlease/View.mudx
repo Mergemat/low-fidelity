@@ -327,12 +327,12 @@ export default function View(){
         </Toggle>
         <Box y={78} width={1080} height={1} fill="#252635"/>
         <Shader y={79} width={1080} height={259} src="Veil.wgsl" passes={2} fps={60} scale={0.75} fill="#0d0d10"/>
-        <Canvas x={29} y={105} width={112} height={93} source={analysis.pitch} onFrame={flow} onDraw={voiceLine}/>
-        <Canvas x={29} y={104} width={114} height={89} source={analysis.target} onFrame={capture} onDraw={note}/>
+        <Canvas x={29} y={105} width={112} height={93} source={analysis.current} onFrame={flow} onDraw={voiceLine}/>
+        <Canvas x={29} y={104} width={114} height={89} source={analysis.selected} onFrame={capture} onDraw={note}/>
         <Text x={804} y={100} width={112} height={29} color="#acb4d2" fontSize={15}>Correction</Text>
-        <Readout x={926} y={97} width={87} height={33} color="#f2f3ff" fontSize={23} weight={600} align="right" source={analysis.bend} decimals={1}/>
+        <Readout x={926} y={97} width={87} height={33} color="#f2f3ff" fontSize={23} weight={600} align="right" source={analysis.cents} decimals={1}/>
         <Text x={1021} y={102} width={54} height={26} color="#acb4d2" fontSize={14}>cents</Text>
-        <Canvas x={799} y={132} width={250} height={24} onDraw={cents} source={analysis.bend} onFrame={readBend}/>
+        <Canvas x={799} y={132} width={250} height={24} onDraw={cents} source={analysis.cents} onFrame={readBend}/>
         <Toggle x={21} y={298} width={164} height={43} bind={params.link}>
             <Canvas y={-3} width={50} height={50} bind={params.link} onDraw={switchPlate}/>
             <Text x={53} width={112} height={43} fontSize={15} color="#d1d6e8">Link octaves</Text>
@@ -341,7 +341,7 @@ export default function View(){
         <Text x={500} y={301} width={44} height={37} color="#acb4d2" fontSize={14}>cents</Text>
         <Boundary x={594} title="Transition" p={params.transition}/>
         <Canvas x={967} y={301} width={96} height={39} label="Reset notes" onDraw={resetLabel} onPointerDown={resetNotes}/>
-        <Canvas x={21} y={341} width={1038} height={95} onFrame={buildMask} onDraw={scaleKeys} onPointerDown={edit} label="Tuning targets C1 to B6" source={analysis.target}/>
+        <Canvas x={21} y={341} width={1038} height={95} onFrame={buildMask} onDraw={scaleKeys} onPointerDown={edit} label="Tuning targets C1 to B6" source={analysis.selected}/>
         <Shader x={13} y={468} width={688} height={112} src="Dials.wgsl" fps={60} scale={1} fill="#0d0d10"/>
         <Knob x={17} y={450} width={164} height={189} bind={params.glide}>
             <Canvas width={164} height={144} onDraw={bezel} bind={params.glide}/>

@@ -2,6 +2,7 @@
 # Plan and verify one plugin release. Only the workflow publishes it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/sdk/versions.sh
 
 fail() { echo "$*" >&2; exit 1; }
 digest() { shasum -a 256 "$1" | awk '{print $1}'; }
@@ -10,8 +11,6 @@ plan() {
   tag=$1
   plugin=${tag%%-v*}
   case "$plugin" in
-    C60) title=C60 ;;
-    JustGrain) title='just grain' ;;
     PitchPlease) title='Pitch Please' ;;
     *) fail "Unknown plugin in $tag" ;;
   esac
@@ -32,7 +31,7 @@ check_product() {
   local names metadata file arch
   local files=(LICENSE AGPL-3.0.txt)
   case "$target" in
-    macos-universal)
+    macos-arm64)
       files+=("$plugin.component/Contents/MacOS/$plugin" "$plugin.app/Contents/MacOS/$plugin" "$plugin.vst3/Contents/MacOS/$plugin") ;;
     windows-x64)
       files+=("$plugin.exe" "$plugin.vst3/Contents/x86_64-win/$plugin.vst3") ;;
@@ -47,9 +46,8 @@ check_product() {
   [[ -s $package && -s $folder/$target.sha256 ]] || fail "Missing package or checksum for $target"
   [[ $(digest "$package") == "$(tr -d '[:space:]' < "$folder/$target.sha256")" ]] || fail "Checksum mismatch for $package"
   jq -e --arg plugin "$plugin" --arg target "$target" '
-    type == "array" and length > 0 and
-    all(.[]; .ok == true and .reference and .name == $plugin) and
-    ($target != "macos-universal" or (map(.architecture) | unique) == ["arm64","x86_64"])
+    .ok == true and (.message | startswith("validated ") and
+      endswith($plugin + ".vst3 with " + (if $target == "linux-arm64" then "MUD VST3 probe" else "pluginval" end)))
   ' "$folder/validation.json" >/dev/null || fail "Missing native validation for $target"
 
   if [[ $suffix == zip ]]; then
@@ -62,6 +60,11 @@ check_product() {
   for file in "${files[@]}"; do
     grep -Fxq "$plugin/$file" <<<"$names" || fail "Missing $file for $target"
   done
+  if [[ $target == windows-x64 ]]; then
+    local dll
+    dll=$(grep -Ex "$plugin/mud_${plugin}_[A-Z][[:alnum:]]{3}\.dll" <<<"$names") || fail "Missing standalone DSP DLL"
+    grep -Fxq "$plugin/$plugin.vst3/Contents/x86_64-win/${dll##*/}" <<<"$names" || fail "Missing VST3 DSP DLL"
+  fi
   # JUCE moduleinfo allows trailing commas. Check every Version declaration.
   jq -Rse --arg v "$version" '[scan("\"Version\"\\s*:\\s*\"([^\"]*)\"")[]] | unique == [$v]' \
     <<<"$metadata" >/dev/null || fail "Incorrect VST3 version for $target"
@@ -70,8 +73,8 @@ check_product() {
 
 assemble() {
   local target label package name pin url expected
-  local targets=(macos-universal windows-x64 linux-x64 linux-arm64)
-  local labels=('macOS · Apple Silicon + Intel' 'Windows x64' 'Linux x64' 'Linux ARM64')
+  local targets=(macos-arm64 windows-x64 linux-x64 linux-arm64)
+  local labels=('macOS · Apple Silicon' 'Windows x64' 'Linux x64' 'Linux ARM64')
   local notes='' i
   mkdir dist
   for i in "${!targets[@]}"; do
@@ -83,13 +86,14 @@ assemble() {
     cp "$package" "dist/$name"
     notes+="${notes:+ · }[$label](https://github.com/Mergemat/low-fidelity/releases/download/$tag/$name)"
   done
-  git archive --format=tar.gz --prefix="$plugin-$version/" -o "dist/$plugin-$version-source.tar.gz" HEAD -- "$plugin" LICENSE AGPL-3.0.txt
-  git -C sdk archive --format=tar.gz --prefix=MUD/ -o "$PWD/dist/MUD-source.tar.gz" HEAD
+  git archive --format=tar.gz --prefix="$plugin-$version/" -o "dist/$plugin-$version-source.tar.gz" HEAD -- "$plugin" scripts README.md LICENSE AGPL-3.0.txt
+  git -C sdk archive --format=tar.gz --prefix=MUD/ -o "$PWD/dist/MUD-source.tar.gz" "$MUD_REV"
+  git -C sdk archive --format=tar.gz --prefix=MUD-view/ -o "$PWD/dist/MUD-view-source.tar.gz" "$VIEW_REV"
 
-  pin=$(sed -n '/^const JUCE: Archive = /,/^};/p' sdk/src/toolchain.rs)
-  url=$(sed -nE 's@^[[:space:]]*url: "(https://codeload\.github\.com/juce-framework/JUCE/tar\.gz/[0-9a-f]{40})",.*@\1@p' <<<"$pin")
-  expected=$(sed -nE 's/^[[:space:]]*digest: "([0-9a-f]{64})",.*/\1/p' <<<"$pin")
-  [[ -n $url && -n $expected ]] || fail "Missing JUCE pin"
+  pin=$(sed -nE 's/^set\(rev ([0-9a-f]{40})\)$/\1/p' sdk/host/Bootstrap.cmake)
+  expected=$(sed -n '/^fetch(JUCE /{n;p;}' sdk/host/Bootstrap.cmake | tr -d '[:space:]')
+  [[ $pin =~ ^[0-9a-f]{40}$ && $expected =~ ^[0-9a-f]{64}$ ]] || fail "Missing JUCE pin"
+  url="https://codeload.github.com/juce-framework/JUCE/tar.gz/$pin"
   curl -fsSL --retry 3 "$url" -o dist/JUCE-source.tar.gz
   [[ $(digest dist/JUCE-source.tar.gz) == "$expected" ]] || fail "JUCE checksum mismatch"
   (cd dist && LC_ALL=C shasum -a 256 *.tar.gz *.zip | LC_ALL=C sort -k2 > SHA256SUMS)

@@ -1,75 +1,122 @@
 name: Low Fidelity
 on:
   push:
-    tags: ['C60-v*', 'JustGrain-v*', 'PitchPlease-v*']
+    tags: ['PitchPlease-v*']
   pull_request:
   workflow_dispatch:
-    inputs:
-      plugin:
-        description: Build and validate one plugin without publishing
-        required: true
-        type: choice
-        options: [C60, JustGrain, PitchPlease]
 
 permissions:
   contents: read
 
-env:
-  MUD_REF: d98d8d4c89cc54f1109d54616968d2e6792caf93
-
 jobs:
-  verify:
-    if: github.event_name == 'pull_request'
-    runs-on: macos-15
-    timeout-minutes: 35
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      title: ${{ steps.select.outputs.title }}
+      sdk: ${{ steps.select.outputs.sdk }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-release.sh
+      - id: select
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          source scripts/sdk/versions.sh
+          echo "sdk=$MUD_REV" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            bash scripts/release.sh plan "$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+  native:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, target: macos-arm64 }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      MUD_SOURCE: sdk
+      BLOOD_VERSION: 0.0.21
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Mergemat/mud
-          ref: ${{ env.MUD_REF }}
+          ref: ${{ needs.plan.outputs.sdk }}
+          fetch-depth: 0
           path: sdk
           persist-credentials: false
-      - run: bash scripts/test-release.sh
-      - name: Compile pinned MUD
-        working-directory: sdk
+      - name: Install Blood
+        if: runner.os != 'Windows'
         run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --locked --release
-          echo "$PWD/target/release" >> "$GITHUB_PATH"
-      - run: scripts/test.sh
-
-  plan:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    outputs:
-      plugin: ${{ steps.select.outputs.plugin }}
-      title: ${{ steps.select.outputs.title }}
-      sdk: ${{ env.MUD_REF }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: select
-        env:
-          TAG: ${{ github.ref_name }}
-          PLUGIN: ${{ inputs.plugin }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            echo "plugin=$PLUGIN" >> "$GITHUB_OUTPUT"
-          else
-            bash scripts/release.sh plan "$TAG" >> "$GITHUB_OUTPUT"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
+            command -v ninja || brew install ninja
           fi
-
-  native:
-    needs: plan
-    uses: Mergemat/mud/.github/workflows/desktop.yml@d98d8d4c89cc54f1109d54616968d2e6792caf93
-    with:
-      source: ${{ needs.plan.outputs.plugin }}/Sound.mud
-      commit: ${{ github.sha }}
-      mud_ref: ${{ needs.plan.outputs.sdk }}
+      - name: Install Windows toolchain
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $v = $env:BLOOD_VERSION
+          $name = "blood-$v-windows-x86_64.zip"
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          $release = gh api "repos/anomalyco/blood/releases/tags/v$v" | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -eq $name
+          curl.exe -fsSL --retry 3 $asset.browser_download_url -o $zip
+          if ("sha256:" + (Get-FileHash $zip).Hash -ne $asset.digest) { throw "Blood archive digest mismatch" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+          vcpkg install vulkan-loader:x64-windows
+          $sdk = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\bin" >> $env:GITHUB_PATH
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang ninja-build pkg-config libasound2-dev \
+            libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev \
+            libwebkit2gtk-4.1-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth
+          printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
+      - name: Test Pitch Please
+        shell: bash
+        run: scripts/test.sh
+      - name: Build and validate Pitch Please
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a scripts/package.sh PitchPlease products "$TARGET"
+          else
+            scripts/package.sh PitchPlease products "$TARGET"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: mud-products-${{ matrix.target }}
+          path: products
+          if-no-files-found: error
+          compression-level: 0
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -84,7 +131,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Mergemat/mud
-          ref: ${{ env.MUD_REF }}
+          ref: ${{ needs.plan.outputs.sdk }}
+          fetch-depth: 0
           path: sdk
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -95,7 +143,7 @@ jobs:
         run: |
           bash scripts/release.sh assemble "$GITHUB_REF_NAME"
           (cd dist && sha256sum -c SHA256SUMS)
-      - name: Publish selected plugin
+      - name: Publish Pitch Please
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ needs.plan.outputs.title }}

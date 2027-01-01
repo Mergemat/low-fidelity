@@ -3,25 +3,22 @@
 Run the plugin tests from the repository root. Use a fresh output folder for renders.
 
 ```sh
-mud test PitchPlease/Sound.mud
-mud bench PitchPlease/Sound.mud --automate --rate 48000 --block 64 --iterations 20000
-mud bench PitchPlease/Sound.mud --automate --rate 96000 --block 32 --iterations 20000
+scripts/mud test PitchPlease/Sound.mud
+scripts/mud bench PitchPlease/Sound.mud --automate --rate 48000 --block 64 --iterations 20000
+scripts/mud bench PitchPlease/Sound.mud --automate --rate 96000 --block 32 --iterations 20000
 ```
 
 For an existing recording, keep the lead-in to the passage you want to inspect.
-Use `mud guide audio` to choose a measurement. Audition at matched loudness and
+Audition at matched loudness and
 keep the original levels for analysis. Listen separately to sustained notes,
 consonants and changes of key. A pitch estimate alone cannot tell you how a
 voice sounds.
 
 ```sh
-mkdir -p out
-mud render PitchPlease/Sound.mud --input dry.wav --align --out out/wet.wav
-mud compare dry.wav out/wet.wav --match out/matched.wav
-mud analyze out/wet.wav
+scripts/mud render audition PitchPlease/Sound.mud --input dry.wav --out out/pitch-audition
 ```
 
-See the [current note selection and transition measurements](arrival.md),
+See the [earlier note selection and transition measurements](arrival.md),
 [previous sung-note measurements](songs.md),
 [previous turns and steps](turns.md),
 [previous hard tuning results](hard-tuning.md),
@@ -35,40 +32,15 @@ historical dataset or third-party plugin comparisons.
 
 ## Optimized stereo build
 
-On Apple Silicon with Rosetta, install the regular MUD 0.3.5 CLI and
-its native build dependencies, Rust and Cargo. Point the first argument
-at a Git checkout containing the MUD v0.3.5 commit. Use a new output folder.
-
-```sh
-scripts/package-pitch.sh ../mud out/pitch-fast
-```
-
-This [script](../../scripts/package-pitch.sh) exports commit
-`09c9487eb8db9603f8f83835f1ac4948bfcc24e1` to a temporary directory
-and applies the [compiler patch](optimized/mud-0.3.5.patch) there.
-It builds a private CLI, checks that sharing is active and compares its
-output with the installed CLI. The [equivalence test](optimized/equivalence.cpp)
-checks mono and asymmetric stereo, including MIDI, automation, resets,
-six signal taps and published meters at eight sample rates. It uses
-blocks of 1 to 1,024 frames. Strict floating point must match bit for bit.
-The second run uses native optimization and requires identical meter and
-tap values and at most one float epsilon of absolute PCM difference.
-Then the regular package script tests and
-validates both architectures using the private CLI. Neither checkout
-nor the installed CLI gets modified. Keep the [MUD license](optimized/MUD-LICENSE)
-with the patch. This optimization is local to the opt-in build.
-The patch also checks the closest chromatic note first. If the mask
-excludes that note, it searches neighbouring octaves. The fractional
-pitch estimator reads a contiguous copy of its circular history.
+The current DSP computes one pitch contour for both channels and projects the correction back into the stereo field. Run `scripts/package.sh PitchPlease out-pitch` to package it for the current platform. The [0.3.5 compiler patch](optimized/mud-0.3.5.patch), [equivalence test](optimized/equivalence.cpp) and [license](optimized/MUD-LICENSE) document the earlier experiment.
 
 ## Host and editor checks
 
 After building, test the two sliders and host automation in the native editor.
 
 ```sh
-mud build PitchPlease/Sound.mud --out out/PitchPlease
-mud validate PitchPlease/Sound.mud --out out/PitchPlease --editor
-mud rehearse PitchPlease/Sound.mud --out out/PitchPlease --script verification/PitchPlease/boundaries.json --signal sine --hz 215 --at .3 --duration .4 --fps 10 --capture out/boundaries
+scripts/build.sh PitchPlease out/PitchPlease
+scripts/mud validate PitchPlease/Sound.mud --dist out/PitchPlease
 ```
 
 The optional [native host](host/main.cpp) times a packaged VST3 on macOS.

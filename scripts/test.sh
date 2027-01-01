@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for project in */Sound.mud; do
-  echo "Testing ${project%/*}"
-  test -s "${project%.mud}.test.json"
-  "${MUD_CLI:-mud}" test "$project" --quiet
-done
+scripts/setup.sh
+source scripts/sdk/env.sh
+"$MUD_CLI" check PitchPlease/Sound.mud
+test -s PitchPlease/Sound.test.json
+"$MUD_CLI" test PitchPlease/Sound.mud
