@@ -4,6 +4,49 @@ namespace plugin
 
 const LOG2_DIV_12: f64 = 0.05776226504666211
 
+// 8-point Lagrange fractional delay when >= 4 samples of causal history are available,
+// falling back to 4-point Lagrange for ages < 4 samples (zero lookahead/latency).
+fn read_lagrange(dl: mud.DelayLine, curv: mud.DelayLine, age: f64, recent_slope: f64) -> f64 {
+    if age >= 4.0 {
+        let base = std.f64.floor(age)
+        let t = age - base
+        if t < 1.0e-9 {
+            return dl.read_samples(base + 1.0)
+        }
+        let y0 = dl.read_samples(base - 2.0)
+        let y1 = dl.read_samples(base - 1.0)
+        let y2 = dl.read_samples(base)
+        let y3 = dl.read_samples(base + 1.0)
+        let y4 = dl.read_samples(base + 2.0)
+        let y5 = dl.read_samples(base + 3.0)
+        let y6 = dl.read_samples(base + 4.0)
+        let y7 = dl.read_samples(base + 5.0)
+        let d0 = t + 3.0
+        let d1 = t + 2.0
+        let d2 = t + 1.0
+        let d3 = t
+        let d4 = t - 1.0
+        let d5 = t - 2.0
+        let d6 = t - 3.0
+        let d7 = t - 4.0
+        let p = d0 * d1 * d2 * d3 * d4 * d5 * d6 * d7
+        let s = (y0 * (-1.0 / 5040.0) / d0)
+              + (y1 * ( 1.0 /  720.0) / d1)
+              + (y2 * (-1.0 /  240.0) / d2)
+              + (y3 * ( 1.0 /  144.0) / d3)
+              + (y4 * (-1.0 /  144.0) / d4)
+              + (y5 * ( 1.0 /  240.0) / d5)
+              + (y6 * (-1.0 /  720.0) / d6)
+              + (y7 * ( 1.0 / 5040.0) / d7)
+        return p * s
+    }
+    let idx = std.f64.max(1.0, std.f64.floor(age))
+    let f = age - idx
+    let line = dl.read_samples(std.f64.max(1.0, age) + 1.0) + std.f64.min(0.0, age - 1.0) * recent_slope
+    let curve = curv.read_samples(idx + (1.0 + f) / 3.0)
+    line - 0.5 * f * (1.0 - f) * curve
+}
+
 fn ratio_for(semitones: f64) -> f64 {
     std.f64.exp(semitones * LOG2_DIV_12)
 }
@@ -616,10 +659,13 @@ impl mud.Plugin for PitchPlease {
         let response = glide * acquire * mud.lerp(mud.lerp(0.35, 0.13, quick), 1.0, mud.clamp((glide - 0.02) / 0.075, 0.0, 1.0))
         let release = if waiting { quick } else { unsettled * quick }
         let retune_raw = (response + protection * 0.045) * (1.0 - 0.89 * release) + held * (humanize / 100.0) * (humanize / 100.0) * 0.07
-        let retune = if transition > 0.0 { retune_raw } else { std.f64.max(retune_raw, 0.0025) }
-        let focus = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
+        let min_slew = if transition > 0.0 { 0.0 } else { 0.0018 }
+        let retune = std.f64.max(retune_raw, min_slew)
+        let focus_raw = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
+        let focus = std.f64.max(focus_raw, min_slew)
         p.intent = mud.lerp(p.intent, pull, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * focus)))
-        p.shift = mud.lerp(p.shift, if natural > 0.0 { p.intent } else { pull }, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * retune)))
+        let shift_target = if natural > 0.0 || min_slew > 0.0 { p.intent } else { pull }
+        p.shift = mud.lerp(p.shift, shift_target, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * retune)))
 
         let fade = mud.clamp(std.f64.abs(p.shift) * 100.0 - 1.0, 0.0, 1.0)
         let correction = p.shift * mud.lerp(1.0, fade * fade * (3.0 - 2.0 * fade), natural)
@@ -668,19 +714,10 @@ impl mud.Plugin for PitchPlease {
         let prior = p.real * std.f64.cos(angle * p.left_age) + p.quad * std.f64.sin(angle * p.left_age)
         let following = p.real * std.f64.cos(angle * p.right_age) + p.quad * std.f64.sin(angle * p.right_age)
 
-        let a_index = std.f64.max(1.0, std.f64.floor(p.left_age))
-        let at = p.left_age - a_index
-        let a_line = p.source.read_samples(std.f64.max(1.0, p.left_age) + 1.0) + std.f64.min(0.0, p.left_age - 1.0) * recent_slope
-        let a_curve = p.curvature.read_samples(a_index + (1.0 + at) / 3.0)
-        let a = a_line - 0.5 * at * (1.0 - at) * a_curve
-
-        let b_index = std.f64.max(1.0, std.f64.floor(p.right_age))
-        let bt = p.right_age - b_index
-        let b_line = p.source.read_samples(std.f64.max(1.0, p.right_age) + 1.0) + std.f64.min(0.0, p.right_age - 1.0) * recent_slope
-        let b_curve = p.curvature.read_samples(b_index + (1.0 + bt) / 3.0)
-        let b = b_line - 0.5 * bt * (1.0 - bt) * b_curve
-
-        let texture = mud.lerp(a - prior, b - following, p.phase)
+        let a = read_lagrange(p.source, p.curvature, p.left_age, recent_slope)
+        let b = read_lagrange(p.source, p.curvature, p.right_age, recent_slope)
+        let xfade = p.phase * p.phase * (3.0 - 2.0 * p.phase)
+        let texture = mud.lerp(a - prior, b - following, xfade)
         let corrected = fundamental + mud.lerp(texture, clean - p.real, p.breath)
 
         p.lock = mud.lerp(p.lock, if voiced && enabled { 1.0 } else { 0.0 }, p.c_mix)
