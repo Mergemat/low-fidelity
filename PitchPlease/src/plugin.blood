@@ -114,6 +114,7 @@ pub struct PitchPlease {
     c_freq: f64
     c_mix: f64
     c_pan: f64
+    c_rms: f64
 
     lp1: f64
     lp2: f64
@@ -130,6 +131,8 @@ pub struct PitchPlease {
     breath: f64
     prior_period: f64
     center_power: f64
+    dry_rms_p: f64
+    wet_rms_p: f64
     balance: f64
     residual: f64
     refractory: f64
@@ -266,13 +269,13 @@ impl mud.Plugin for PitchPlease {
             c_detector_bass: 0.0, c_lp_pole: 0.0, c_bandwidth: 0.0, c_speed: 0.0,
             c_smoothed: 0.0, c_travel: 0.0, c_center: 0.0, c_pitch_bias: 0.0,
             c_fast_motion: 0.0, c_slow_motion: 0.0, d_boundary_hold: 0.0,
-            c_freq: 0.0, c_mix: 0.0, c_pan: 0.0,
+            c_freq: 0.0, c_mix: 0.0, c_pan: 0.0, c_rms: 0.0,
             lp1: 0.0, lp2: 0.0, lp3: 0.0,
             corr: 0.0, strength: 0.0, detector_bass: 0.0,
             previous: 0.0, previous2: 0.0,
             slope_power: 0.0, noise_power: 0.0,
             hiss: 0.0, air: 0.0, breath: 0.0,
-            prior_period: 0.0, center_power: 0.0,
+            prior_period: 0.0, center_power: 0.0, dry_rms_p: 0.0, wet_rms_p: 0.0,
             balance: 0.0, residual: 0.0, refractory: 0.0, quiet: 0.0,
             sustain_age: 0.0, anchor: 0.0, smoothed: 0.0, slope: 0.0,
             last_cross: 0.0, since_turn: 0.0, extreme: 0.0,
@@ -299,7 +302,7 @@ impl mud.Plugin for PitchPlease {
         p.c_airflow = 1.0 - std.f64.exp(-1.0 / (sr * 0.00055))
         p.c_detector_bass = 1.0 - std.f64.exp(-mud.TAU * 300.0 / sr)
         p.c_lp_pole = 1.0 - std.f64.exp(-mud.TAU * 1700.0 / sr)
-        p.c_bandwidth = 1.0 - std.f64.exp(-1.0 / (sr * 0.008))
+        p.c_bandwidth = 1.0 - std.f64.exp(-1.0 / (sr * 0.0018))
         p.c_speed = 1.0 - std.f64.exp(-1.0 / (sr * 0.004))
         p.c_smoothed = 1.0 - std.f64.exp(-1.0 / (sr * 0.01))
         p.c_travel = 1.0 - std.f64.exp(-1.0 / (sr * 0.016))
@@ -311,6 +314,7 @@ impl mud.Plugin for PitchPlease {
         p.c_freq = 1.0 - std.f64.exp(-1.0 / (sr * 0.002))
         p.c_mix = 1.0 - std.f64.exp(-1.0 / (sr * 0.00135))
         p.c_pan = 1.0 - std.f64.exp(-1.0 / (sr * 0.022))
+        p.c_rms = 1.0 - std.f64.exp(-1.0 / (sr * 0.015))
         p.source.prepare(sr)
         p.curvature.prepare(sr)
         p.contour.prepare(sr)
@@ -329,7 +333,7 @@ impl mud.Plugin for PitchPlease {
         p.previous = 0.0; p.previous2 = 0.0
         p.slope_power = 0.0; p.noise_power = 0.0
         p.hiss = 0.0; p.air = 0.0; p.breath = 0.0
-        p.prior_period = 0.0; p.center_power = 0.0
+        p.prior_period = 0.0; p.center_power = 0.0; p.dry_rms_p = 0.0; p.wet_rms_p = 0.0
         p.balance = 0.0; p.residual = 0.0; p.refractory = 0.0; p.quiet = 0.0
         p.sustain_age = 0.0; p.anchor = 0.0; p.smoothed = 0.0; p.slope = 0.0
         p.last_cross = 0.0; p.since_turn = 0.0; p.extreme = 0.0
@@ -440,7 +444,7 @@ impl mud.Plugin for PitchPlease {
         p.corr = mud.lerp(p.corr, delta_lag, p.c_bandwidth)
         p.strength = mud.lerp(p.strength, energy, p.c_bandwidth)
         let refine = mud.clamp((0.035 - glide) / 0.025, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 8.0, 0.0, 1.0)
-        let fine = mud.clamp(-p.corr / (p.strength + 1.0e-10) / period * 17.312, -0.20, 0.20) * refine
+        let fine = mud.clamp(-p.corr / (p.strength + 1.0e-10) / period * 17.312, -0.55, 0.55) * refine
         let hz = coarse * ratio_for(fine)
         p.contour.push(p.lp3)
         let cycle = sr / hz
@@ -593,7 +597,8 @@ impl mud.Plugin for PitchPlease {
         let crossing = shallow && !plateau && !stable && std.f64.abs(p.key - nearest) <= 2.0
         let in_motion = near_arc || std.f64.abs(note - p.smoothed) > 0.06
         let patience = std.f64.max(mud.clamp((glide - 0.015) / 0.017, 0.0, 1.0), if in_motion { natural } else { 0.0 })
-        let guard = if crossing { mud.lerp(0.009, 0.04, patience) } else { confirm / sr }
+        let hard_cross = if hard { 0.0055 } else { 0.009 }
+        let guard = if crossing { mud.lerp(hard_cross, 0.04, patience) } else { confirm / sr }
         let landed = std.f64.abs(note - p.smoothed) <= 0.1 && std.f64.abs(nearest - note) <= 0.12
         let swinging = natural > 0.8 && !plateau && !stable && std.f64.abs(note - p.key) < 1.85
             && p.still_time < sr * 0.01 && p.fastest < 0.55 && !landed
@@ -609,7 +614,7 @@ impl mud.Plugin for PitchPlease {
         let wait = if arriving || (sustained && crossing) { hard_wait } else { ordinary_wait }
         let confirmation = if sliding { 0.0 } else { mud.lerp(wait, std.f64.min(wait, 0.013), if settled { sensitivity } else { 0.0 }) }
         let gap = std.f64.abs(p.key - nearest)
-        let max_pending_dist = if gap <= 4.0 { std.f64.max(0.8, gap * 0.75) } else { 0.8 }
+        let max_pending_dist = if gap <= 4.0 { std.f64.max(0.8, gap * 0.5 + 0.20) } else { 0.8 }
         let pending = p.key != nearest && (std.f64.abs(p.key - decision) < max_pending_dist || swinging) && p.voice > 0.1 && p.key > 0.0 && nearest >= 0.0
             && p.dwell < confirmation * sr
         let old_key = p.key
@@ -649,8 +654,9 @@ impl mud.Plugin for PitchPlease {
         let connected = voiced && enabled && snap > 0.0
         let changed = connected && p.was_active > 0.0 && p.key != old_key
         if changed { p.transition_start = p.shift }
-        let step_size = 1.0 / std.f64.max(1.0, transition * sr)
-        p.transition_phase = if !connected || transition <= 0.0 { 1.0 } else if changed { 0.0 } else { std.f64.min(1.0, p.transition_phase + step_size) }
+        let eff_transition = if transition > 0.0 { transition } else if hard { 0.0045 } else { 0.0 }
+        let step_size = 1.0 / std.f64.max(1.0, eff_transition * sr)
+        p.transition_phase = if !connected || eff_transition <= 0.0 { 1.0 } else if changed { 0.0 } else { std.f64.min(1.0, p.transition_phase + step_size) }
         p.was_active = if connected { 1.0 } else { 0.0 }
         let ramp = p.transition_phase * p.transition_phase * (3.0 - 2.0 * p.transition_phase)
         let pull = mud.lerp(p.transition_start, request, ramp)
@@ -659,12 +665,11 @@ impl mud.Plugin for PitchPlease {
         let response = glide * acquire * mud.lerp(mud.lerp(0.35, 0.13, quick), 1.0, mud.clamp((glide - 0.02) / 0.075, 0.0, 1.0))
         let release = if waiting { quick } else { unsettled * quick }
         let retune_raw = (response + protection * 0.045) * (1.0 - 0.89 * release) + held * (humanize / 100.0) * (humanize / 100.0) * 0.07
-        let min_slew = if transition > 0.0 { 0.0 } else { 0.0018 }
+        let min_slew = if transition > 0.0 { 0.0 } else { 0.00055 }
         let retune = std.f64.max(retune_raw, min_slew)
-        let focus_raw = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
-        let focus = std.f64.max(focus_raw, min_slew)
+        let focus = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
         p.intent = mud.lerp(p.intent, pull, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * focus)))
-        let shift_target = if natural > 0.0 || min_slew > 0.0 { p.intent } else { pull }
+        let shift_target = if natural > 0.0 { p.intent } else { pull }
         p.shift = mud.lerp(p.shift, shift_target, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * retune)))
 
         let fade = mud.clamp(std.f64.abs(p.shift) * 100.0 - 1.0, 0.0, 1.0)
@@ -718,7 +723,12 @@ impl mud.Plugin for PitchPlease {
         let b = read_lagrange(p.source, p.curvature, p.right_age, recent_slope)
         let xfade = p.phase * p.phase * (3.0 - 2.0 * p.phase)
         let texture = mud.lerp(a - prior, b - following, xfade)
-        let corrected = fundamental + mud.lerp(texture, clean - p.real, p.breath)
+        let corr_raw = fundamental + mud.lerp(texture, clean - p.real, p.breath)
+        p.dry_rms_p = mud.lerp(p.dry_rms_p, clean * clean, p.c_rms)
+        p.wet_rms_p = mud.lerp(p.wet_rms_p, corr_raw * corr_raw, p.c_rms)
+        let rms_gain = if p.wet_rms_p > 1.0e-8 { mud.clamp(std.f64.sqrt(p.dry_rms_p / p.wet_rms_p), 1.0, 1.45) } else { 1.0 }
+        let rms_blend = p.wet * (1.0 - mud.clamp((certainty - 0.92) * 12.0, 0.0, 1.0))
+        let corrected = corr_raw * mud.lerp(1.0, rms_gain, rms_blend)
 
         p.lock = mud.lerp(p.lock, if voiced && enabled { 1.0 } else { 0.0 }, p.c_mix)
         p.wet = mud.lerp(p.wet, p.lock, p.c_mix)
