@@ -104,6 +104,7 @@ pub struct PitchPlease {
     d_hiss: f64
     c_airflow: f64
     c_detector_bass: f64
+    c_live_hp: f64
     c_lp_pole: f64
     c_bandwidth: f64
     c_speed: f64
@@ -122,6 +123,8 @@ pub struct PitchPlease {
     lp1: f64
     lp2: f64
     lp3: f64
+    live_hp: f64
+    live_period: f64
     corr: f64
     strength: f64
     detector_bass: f64
@@ -276,11 +279,11 @@ impl mud.Plugin for PitchPlease {
             curvature: mud.DelayLine.new(64.0),
             contour: mud.DelayLine.new(18.0),
             c_slope_power: 0.0, c_noise_power: 0.0, d_hiss: 0.0, c_airflow: 0.0,
-            c_detector_bass: 0.0, c_lp_pole: 0.0, c_bandwidth: 0.0, c_speed: 0.0,
+            c_detector_bass: 0.0, c_live_hp: 0.0, c_lp_pole: 0.0, c_bandwidth: 0.0, c_speed: 0.0,
             c_smoothed: 0.0, c_travel: 0.0, c_center: 0.0, c_pitch_bias: 0.0,
             c_fast_motion: 0.0, c_slow_motion: 0.0, d_boundary_hold: 0.0,
             c_freq: 0.0, c_mix: 0.0, c_pan: 0.0, c_rms: 0.0,
-            lp1: 0.0, lp2: 0.0, lp3: 0.0,
+            lp1: 0.0, lp2: 0.0, lp3: 0.0, live_hp: 0.0, live_period: 0.0,
             corr: 0.0, strength: 0.0, detector_bass: 0.0,
             previous: 0.0, previous2: 0.0,
             slope_power: 0.0, noise_power: 0.0,
@@ -311,7 +314,8 @@ impl mud.Plugin for PitchPlease {
         p.d_hiss = std.f64.exp(-1.0 / (sr * 0.005))
         p.c_airflow = 1.0 - std.f64.exp(-1.0 / (sr * 0.00055))
         p.c_detector_bass = 1.0 - std.f64.exp(-mud.TAU * 300.0 / sr)
-        p.c_lp_pole = 1.0 - std.f64.exp(-mud.TAU * 1700.0 / sr)
+        p.c_live_hp = 1.0 - std.f64.exp(-mud.TAU * 65.0 / sr)
+        p.c_lp_pole = 1.0 - std.f64.exp(-mud.TAU * 4500.0 / sr)
         p.c_bandwidth = 1.0 - std.f64.exp(-1.0 / (sr * 0.0018))
         p.c_speed = 1.0 - std.f64.exp(-1.0 / (sr * 0.004))
         p.c_smoothed = 1.0 - std.f64.exp(-1.0 / (sr * 0.01))
@@ -340,7 +344,7 @@ impl mud.Plugin for PitchPlease {
         p.midi_voice.reset()
         p.hq.reset()
         p.cached_target_note = 0.0
-        p.lp1 = 0.0; p.lp2 = 0.0; p.lp3 = 0.0
+        p.lp1 = 0.0; p.lp2 = 0.0; p.lp3 = 0.0; p.live_hp = 0.0; p.live_period = 0.0
         p.corr = 0.0; p.strength = 0.0; p.detector_bass = 0.0
         p.previous = 0.0; p.previous2 = 0.0
         p.slope_power = 0.0; p.noise_power = 0.0
@@ -463,27 +467,37 @@ impl mud.Plugin for PitchPlease {
         p.air = mud.lerp(p.air, p.hiss, p.c_airflow)
         p.breath = mud.lerp(p.breath, p.air, p.c_airflow)
 
-        // Refine the tracker's period on the latest few milliseconds (Live mode).
-        // Low Latency and Studio already use symmetric zero-lag refinement in HqEngine.
+        // Closed-loop causal wideband NLMS period tracker (Live mode, 0.00 ms latency).
+        // Tracks the instantaneous period sample-by-sample directly at `p.live_period` so
+        // upper harmonics stay aligned without Taylor saturation or lookahead delay.
         let coarse = std.f64.max(estimate, 65.0)
         let period = sr / coarse
-        p.lp1 = mud.lerp(p.lp1, clean, p.c_lp_pole)
+        p.live_hp = mud.lerp(p.live_hp, clean, p.c_live_hp)
+        let clean_hp = clean - p.live_hp
+        p.lp1 = mud.lerp(p.lp1, clean_hp, p.c_lp_pole)
         p.lp2 = mud.lerp(p.lp2, p.lp1, p.c_lp_pole)
-        p.lp3 = mud.lerp(p.lp3, p.lp2, p.c_lp_pole)
-        let delayed = p.contour.read_samples(period)
-        let ahead = p.contour.read_samples(period - 1.0)
-        let behind = p.contour.read_samples(period + 1.0)
-        let gradient_lag = (ahead - behind) * 0.5
-        let delta_lag = (delayed - p.lp3) * gradient_lag
-        let energy = gradient_lag * gradient_lag
-        p.corr = mud.lerp(p.corr, delta_lag, p.c_bandwidth)
-        p.strength = mud.lerp(p.strength, energy, p.c_bandwidth)
         let refine = if mode == 0i64 {
             mud.clamp((0.035 - glide) / 0.025, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 8.0, 0.0, 1.0)
         } else { 0.0 }
-        let fine = mud.clamp(-p.corr / (p.strength + 1.0e-10) / period * 17.312, -0.55, 0.55) * refine
+        if p.live_period <= 1.0 || std.f64.abs(p.live_period - period) > 0.06 * period || certainty < 0.75 {
+            p.live_period = period
+        }
+        let lp_cur = p.live_period
+        let delayed = p.contour.read_samples(lp_cur)
+        let ahead = p.contour.read_samples(std.f64.max(1.0, lp_cur - 1.0))
+        let behind = p.contour.read_samples(lp_cur + 1.0)
+        let g_cl = (behind - ahead) * 0.5
+        let r_cl = delayed - p.lp2
+        p.strength = mud.lerp(p.strength, g_cl * g_cl, p.c_bandwidth)
+        if mode == 0i64 && certainty > 0.75 {
+            let nlms_step = -0.35 * (r_cl * g_cl) / (p.strength * sr * 0.001 + g_cl * g_cl + 1.0e-10)
+            p.live_period = mud.clamp(lp_cur + mud.clamp(nlms_step, -0.25, 0.25), period * 0.945, period * 1.058)
+        }
+        let fine = if mode == 0i64 && refine > 0.0 {
+            mud.clamp(12.0 * std.f64.log2(period / p.live_period), -0.65, 0.65) * refine
+        } else { 0.0 }
         let hz = coarse * ratio_for(fine)
-        p.contour.push(p.lp3)
+        p.contour.push(p.lp2)
         let cycle = sr / hz
         p.prior_period = cycle
         let voiced = certainty > 0.96 - 0.0032 * tracking - 0.06 * p.voice

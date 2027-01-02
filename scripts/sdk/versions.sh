@@ -1,3 +1,3 @@
 # Pinned MUD release in Mergemat/mud.
-MUD_VERSION=0.0.3
-MUD_REV=a826f9815ed90d2bd8e4980efdfac0beb5da8ce6
+MUD_VERSION=0.0.4
+MUD_REV=bdc177b8e1b087251ee0726f5680e4660f752434

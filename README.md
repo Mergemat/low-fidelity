@@ -9,9 +9,9 @@ and the [tuning guide and listening tests](verification/PitchPlease/results.md).
 
 ## Build from source
 
-Pitch Please is written directly in Blood against [MUD 0.0.3](https://github.com/Mergemat/mud/releases/tag/v0.0.3) (`scripts/sdk/versions.sh`). The supported native targets are Apple Silicon, Windows x64, Linux x64 and Linux ARM64. The 0.1.3 Mac download still includes Intel support.
+Pitch Please is written directly in Blood against [MUD 0.0.4](https://github.com/Mergemat/mud/releases/tag/v0.0.4) (`scripts/sdk/versions.sh`). The supported native targets are Apple Silicon, Windows x64, Linux x64 and Linux ARM64. The 0.1.3 Mac download still includes Intel support.
 
-Install the [MUD 0.0.3 kit](https://mud.omarov.sh/) (which bundles the `mud` CLI, pinned Blood compiler, `mud-naga`, JUCE and `pluginval`) and the [native build tools](https://github.com/Mergemat/mud/blob/main/docs/PORTABLE.md) for your platform. Linux and Windows also need Vulkan headers and the loader for native shader views. You can also point `MUD_CLI` or `MUD_SOURCE` at a local MUD checkout.
+Install the [MUD 0.0.4 kit](https://mud.omarov.sh/) (which bundles the `mud` CLI, pinned Blood compiler, `mud-naga`, JUCE and `pluginval`) and the [native build tools](https://github.com/Mergemat/mud/blob/main/docs/PORTABLE.md) for your platform. Linux and Windows also need Vulkan headers and the loader for native shader views. You can also point `MUD_CLI` or `MUD_SOURCE` at a local MUD checkout.
 
 Run these commands from the Low Fidelity root:
 

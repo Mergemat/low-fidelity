@@ -25,7 +25,7 @@ done
 mkdir -p "$work"/{scripts/sdk,PitchPlease/src,sdk/scripts,bin}
 cp scripts/release.sh "$work/scripts/"
 cd "$work"
-printf "MUD_VERSION=0.0.3\nMUD_REV=HEAD\n" > scripts/sdk/versions.sh
+printf "MUD_VERSION=0.0.4\nMUD_REV=HEAD\n" > scripts/sdk/versions.sh
 printf 'version = "1.2.3"\n' > PitchPlease/mud.toml
 printf 'version: "1.2.3",\n' > PitchPlease/src/plugin.blood
 touch README.md LICENSE AGPL-3.0.txt
