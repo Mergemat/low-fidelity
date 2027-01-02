@@ -1,6 +1,5 @@
-// Light is integrated through folds of two moving sheets. The ordered
-// threshold stays on the display plane as the surface travels below it.
-// A compute pass advances the 56-node damped string and envelopes in GPU storage.
+// An audio-driven string deforms two backlit, folded sheets behind the glass.
+// All dither is anchored to the display, independent of the moving surfaces.
 
 @group(1) @binding(0) var<storage, read_write> sim: array<f32, 128>;
 // Layout of sim:
@@ -10,7 +9,7 @@
 //   113: slow envelope
 //   114: smoothed pitch (-1..1)
 //   115: pulse envelope
-//   116: origin (center / 55)
+//   116: peak hold (normalised -60..0 dB)
 //   117: tide clock
 //   118: angular clock
 //   119: twist clock
@@ -31,12 +30,12 @@ fn stepSim() {
         dt = clamp(u.time - sim[121], 0., 0.066);
     } else {
         sim[122] = 1.;
-        sim[116] = 0.5;
     }
     sim[121] = u.time;
 
     let live = select(0., 1., u.live != 0u);
-    let strength = clamp((u.rms + 60.) / 46., 0., 1.) * live;
+    let power = u.params[21];
+    let strength = clamp((u.rms + 60.) / 46., 0., 1.) * live * power;
     let fast = envStep(sim[112], strength, dt, 19., 145.);
     let slow = envStep(sim[113], strength, dt, 190., 460.);
     let attack = max(0., fast - slow);
@@ -46,9 +45,9 @@ fn stepSim() {
     let pitch = envStep(sim[114], clamp((midiNote - 60.) / 21., -1., 1.), dt, 61., 78.);
     let pulse = envStep(sim[115], min(1., attack * 2.8), dt, 21., 240.);
 
-    let angular = sim[118] + dt * (0.52 + 1.8 * fast);
-    let twist = sim[119] + dt * (0.41 + fast * 0.9 + pulse * 1.4);
-    let tide = sim[117] + dt * (0.7 + fast * 1.3 + pulse * 2.);
+    let angular = sim[118] + dt * power * (0.52 + 1.8 * fast);
+    let twist = sim[119] + dt * power * (0.41 + fast * 0.9 + pulse * 1.4);
+    let tide = sim[117] + dt * power * (0.7 + fast * 1.3 + pulse * 2.);
     let center = 27.5 + 14. * pitch + 4. * sin(twist);
 
     var fixed = sim[120] + dt;
@@ -75,7 +74,8 @@ fn stepSim() {
     sim[113] = slow;
     sim[114] = pitch;
     sim[115] = pulse;
-    sim[116] = center / 55.;
+    let peak = live * saturate(1. + u.peak / 60.);
+    sim[116] = max(peak, sim[116] - .32 * dt);
     sim[117] = tide;
     sim[118] = angular;
     sim[119] = twist;
@@ -102,63 +102,93 @@ fn ripple(x: f32) -> f32 {
     let i = u32(s);
     return mix(tanh(0.48 * sim[i]), tanh(0.48 * sim[i + 1u]), fract(s));
 }
-fn vortex(delta: vec2f) -> vec2f {
-    let q = delta * vec2f(4.17, 1.);
-    return vec2f(-q.y * .24, q.x) * exp(-dot(q, q) * 8.);
+
+// Project the two edges of a twisting band. Signed width reverses the
+// shading as the foil turns over. Narrow folds concentrate the light.
+fn sheet(x: f32, y: f32, layer: f32, wave: f32) -> f32 {
+    let t = sim[117] * .31;
+    let phase = layer * 2.45 + t;
+    let warp = x + .035 * sin(11. * x - phase) + .012 * sin(18. * x + t + layer) + .018 * wave;
+    let swell = .4 + .6 * sin(3.141593 * x);
+    let roll = sin(warp * 12.5 + phase + .8 * sin(6. * x + t));
+    let curve = .20 * cos(10.8 * warp - phase) + .047 * sin(25. * warp + phase);
+    let middle = .505 + swell * curve + .068 * wave + .033 * (layer - .5);
+    let width = (.22 + .034 * sim[112]) * swell * roll;
+    let d = y - middle;
+    let v = d / (abs(width) + .012);
+    let face = select(-v, v, width > 0.);
+    let edge = abs(d) - abs(width);
+    let mask = 1. - smoothstep(-.006, .006, edge);
+    let side = abs(d + width);
+    let line = exp(-side * 140.);
+    let light = .24 + .45 * pow(.5 - .5 * clamp(face, -1., 1.), 3.);
+    let grain = dust(warp * 114. + face * 1.5 + phase);
+    let grooves = cos(face * 53. + 3.6 * sin(15. * warp + phase) + grain * .6);
+    let stripes = pow(.5 + .5 * grooves, 6.);
+    let sheen = .52 + .48 * sin(17. * warp - 1.5 * face + phase);
+    let body = (light + .22 * stripes + .12 * grain) * (.52 + .63 * sheen);
+    let core = .54 * line + .32 * exp(-abs(edge) * 175.);
+    let halo = .21 * exp(-side * 17.) + .084 * exp(-abs(edge) * 15.);
+    return mask * body + core + halo;
+}
+
+fn phosphor(energy: f32, cell: vec2f, hue: f32) -> vec3f {
+    // A fixed 8x8 Bayer screen with a touch of grain breaks up long diagonals.
+    let threshold = mix(bayer(vec2u(cell)), hash21(cell), .12);
+    let intensity = saturate(energy);
+    let level = mix(floor(4. * intensity + threshold) * .25, intensity, .14);
+    let shade = mix(vec3f(.32, .26, .9), vec3f(.22, .49, 1.), hue);
+    let lit = mix(shade, vec3f(.78, .87, 1.), smoothstep(.18, .94, level));
+    return lit * level + .21 * pow(level, 5.);
+}
+
+fn glass(p: vec2f) -> vec3f {
+    let size = vec2f(820., 192.);
+    let cell = floor(p * .5);
+    let st = (cell * 2. + 1.) / size;
+    let wave = ripple(st.x);
+    let front = sheet(st.x, st.y, 0., wave);
+    let back = sheet(st.x, st.y, 1., -wave);
+    let edge = min(p, size - p);
+    let fade = smoothstep(0., 23., edge.x) * smoothstep(0., 19., edge.y);
+    let ink = (front + .64 * back) * fade * (.94 + .19 * sim[112] + .15 * sim[115]);
+    let hue = saturate(.42 + .21 * sim[114] + .55 * (front - back));
+    let beam = phosphor(ink, cell, hue);
+
+    // Registration crosses and the fine graduation on each long edge.
+    let grid = abs(p - size * .5 - round((p - size * .5) / vec2f(96., 48.)) * vec2f(96., 48.));
+    let cross = step(min(grid.x, grid.y), .6) * step(max(grid.x, grid.y), 3.);
+    let dash = abs(p.x - 410. - round((p.x - 410.) / 12.) * 12.);
+    let tick = step(dash, .6) * step(abs(p.x - 410.), 384.) *
+               step(abs(edge.y - 12.), select(1., 3., grid.x < 1.));
+    let scale = vec3f(.28, .36, .56) * (.53 * cross + .64 * tick);
+    return scale + beam * mix(.22, 1., u.params[21]);
+}
+
+fn meter(p: vec2f) -> vec3f {
+    let ink = vec3f(.52, .68, 1.);
+    let x = p.x - 845.;
+    if (x >= 0. && x < 162. && abs(p.y - 151.) < 6.) {
+        let peak = select(0., saturate(1. + u.peak / 60.), u.live != 0u);
+        let bin = floor(x / 6.);
+        let lit = bin < peak * 27. || bin == ceil(sim[116] * 27.) - 1.;
+        let led = select(ink, vec3f(1., .49, .34), bin == 26. && sim[116] >= 1.);
+        return select(ink * .20, led, lit) * step(abs(fract(x / 6.) - .5), .36);
+    }
+    let divider = step(abs(p.x - 820.), .6) * step(abs(p.y - 96.), 72.);
+    let rule = step(abs(x - 81.), 81.) * step(abs(p.y - 105.5), .5);
+    return ink * .23 * (divider + rule);
 }
 
 fn mud(uv: vec2f) -> vec4f {
-    let volume = sim[112];
-    let tone = sim[114];
-    let pulse = sim[115];
-    let origin = sim[116];
-    let clock = sim[117];
-    let t = u.time * .38;
-    if (passInfo.index == 0u) {
-        let x = uv.x;
-        let y = uv.y;
-        let wave = ripple(x);
-        let slope = ripple(x + .014) - ripple(x - .014);
-        let wind = vec2f(.036 + .07 * sin(8. * x + 3. * y - t), -.14 - .06 * cos(13. * x + t));
-        let left = vortex(uv - vec2f(origin - .085, .47 + .13 * sin(clock)));
-        let right = vortex(uv - vec2f(origin + .085, .51 + .08 * cos(clock)));
-        let flow = wind + (left - right) * (1.4 + 4. * pulse + volume) + vec2f(.053 * wave, .32 * slope);
-        let dt = min(.05, passInfo.dt);
-        let past = mudPrevious(clamp(uv - flow * dt, vec2f(0.), vec2f(1.))).rg;
-        var light = vec2f(0.);
-        for (var j = 0; j < 2; j++) {
-            let layer = f32(j);
-            let a = sin(5.6 * x + 2.4 * layer + 1.8 * sin(3.6 * x - .59 * t) + t * .71);
-            let fold = x + .049 * a + .022 * sin(18. * x + t + .6 * layer) + .025 * sin(12. * x - 1.6 * t) + .026 * wave;
-            let warp = fold + .008 * wave * sin(fold * 52. + t);
-            let fine = dust(warp * 147. - t * 1.5 + 13. * layer);
-            let mid = dust(47. * warp + 2.4 * t);
-            let grain = .42 + .46 * mid + .27 * fine;
-            let arc = .645 - .21 * layer + .104 * a + .056 * sin(14. * fold + t) + .023 * sin(31. * warp - t);
-            let split = wave * (.078 - .139 * layer) + slope * .045;
-            let d = arc + split + .023 * (fine - .5) - y;
-            let side = exp(-abs(d) * mix(37., 7., smoothstep(-.02, .04, d)));
-            let core = exp(-abs(d) * 66.);
-            let threads = .52 + .48 * sin(261. * warp + 6. * d + mid * 3. + t);
-            let brightness = grain * (.55 + .36 * volume + .57 * abs(slope) + .14 * threads);
-            light[j] = (side * .54 + core * .52 + .093 * exp(-abs(d) * 4.)) * brightness;
-        }
-        let wake = past * exp(-dt * vec2f(3.1, 2.4));
-        let ink = max(light, wake);
-        return vec4f(ink, abs(slope), abs(wave));
+    let p = uv * vec2f(1032., 192.);
+    var col = vec3f(.024, .035, .069);
+    if (p.x < 819.) {
+        col += glass(p);
+    } else {
+        col += meter(p);
     }
-    let grid = vec2f(1080., 259.) / 2.15;
-    let cell = floor(uv * grid);
-    let p = (cell + .5) / grid;
-    let ink = mudSource(p);
-    let shield = max(1. - smoothstep(.08, .24, p.x), smoothstep(.63, .79, p.x));
-    let fade = smoothstep(.02 + .25 * shield, .37 + .12 * shield, p.y) * (1. - smoothstep(.74, .94, p.y));
-    let light = clamp((ink.x + .57 * ink.y + .055) * fade, 0., 1.);
-    let threshold = mix(bayer(vec2u(cell)), hash21(cell), .18);
-    let density = mix(floor(4. * light + threshold) * .25, light, .11);
-    let violet = vec3f(.54, .49, 1.);
-    let ice = vec3f(.45, .74, 1.);
-    let hue = clamp(.42 + .26 * (ink.x - ink.y) + .68 * ink.z + .15 * tone, 0., 1.);
-    let tint = mix(violet, ice, hue);
-    return vec4f(mix(vec3f(.051, .052, .064), tint, density) + .16 * pow(density, 7.), 1.);
+    col += .022 * pow(1. - uv.y, 3.);
+    let corner = max(abs(p - vec2f(516., 96.)) - vec2f(510., 90.), vec2f(0.));
+    return vec4f(col, 1. - smoothstep(5.4, 6.6, length(corner)));
 }
