@@ -71,7 +71,7 @@ jobs:
           $sums = "$env:RUNNER_TEMP\SHA256SUMS"
           curl.exe -fsSL --retry 3 "$base/MUD-CLI-windows-x64.zip" -o $zip
           curl.exe -fsSL --retry 3 "$base/SHA256SUMS" -o $sums
-          $expected = (Select-String -Path $sums -Pattern 'MUD-CLI-windows-x64\.zip$' | ForEach-Object { ($_ -split '\s+')[0] })
+          $expected = (Select-String -Path $sums -Pattern 'MUD-CLI-windows-x64\.zip$' | ForEach-Object { ($_.Line -split '\s+')[0] })
           if (-not $expected -or (Get-FileHash $zip).Hash.ToLower() -ne $expected.ToLower()) {
             throw "MUD Windows kit checksum mismatch"
           }
