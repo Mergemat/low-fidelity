@@ -2,8 +2,8 @@
 // independently damped layers, integrated by the editor on each frame.
 const INK = vec3f(14., 15., 18.) / 255.;
 const PANEL = vec3f(23., 24., 28.) / 255.;
-const RULE = vec3f(48., 49., 55.) / 255.;
-const ICE = vec3f(171., 191., 255.) / 255.;
+const STRIP = vec3f(20., 21., 25.) / 255.;
+const ICE = vec3f(177., 198., 255.) / 255.;
 const WHITE = vec3f(.95, .955, .965);
 
 fn cover(d: f32) -> f32 {
@@ -28,8 +28,8 @@ fn bayer(p: vec2u) -> f32 {
 }
 
 fn finish(point: vec2f, radius: f32, fluid: vec3f) -> vec3f {
-    let grid = floor(point + 87.);
-    let p = (grid - 86.5) / radius;
+    let grid = floor(point + 100.);
+    let p = (grid - 99.5) / radius;
     let r2 = saturate(dot(p,p));
     let z = sqrt(1.-r2);
     let current = fluid.z;
@@ -57,63 +57,44 @@ fn dial(p: vec2f, n: f32, large: bool, layer: u32) -> vec3f {
     let angle = atan2(p.x, -p.y);
     let sweep = 4.712389;
     let theta = (n - .5) * sweep;
-    let ring = select(41., 75.24, large);
-    let radius = select(35.8, 70.11, large);
+    let ring = select(40.67, 94.6, large);
+    let radius = select(35.67, 87.6, large);
     var col = PANEL;
     if (r < radius + 1.) {
         let fluid = vec3f(u.custom[layer],u.custom[layer+1u],u.custom[layer+2u]);
-        col = mix(col, finish(p, radius, fluid), cover(r-radius)*select(.72, 1., large));
-    } else {
-        let steps = select(20., 60., large);
-        let i = clamp(round((angle/sweep+.5)*steps), 0., steps);
-        let major = u32(i) % 5u == 0u;
-        let outer = select(select(49., 53., major), select(86.4, 92.34, major), large);
-        let inner = select(45., 80.37, large);
-        let tick = max(abs(angle - (i/steps-.5)*sweep)*r-select(.58,.91,major), max(inner-r, r-outer));
-        let ink = select(vec3f(.32,.33,.37),vec3f(.61,.63,.67),major);
-        col = mix(col, select(ink, ICE, i<=n*steps), cover(tick));
-        let arc = max(abs(r-ring)-1.42, (abs(angle)-.5*sweep)*ring);
-        col = mix(col, select(vec3f(.23,.24,.27),ICE,angle<=theta), cover(arc));
+        col = mix(col, finish(p, radius, fluid), cover(r-radius)*select(.77, 1., large));
     }
-    let ray = vec2f(sin(theta), -cos(theta));
-    let local = vec2f(dot(p,vec2f(-ray.y, ray.x)),dot(p,ray));
-    let start = select(20., 42., large);
-    let pointer = max(start-local.y,local.y-ring);
-    col = mix(col, INK, cover(max(abs(local.x)-2.95,pointer)));
-    col = mix(col, WHITE, cover(max(abs(local.x)-1.62,pointer)));
-    return mix(col, ICE, cover(length(p-ring*ray)-select(3.8,4.5,large)));
+    let end = vec2f(sin(theta), -cos(theta))*ring;
+    let cap = vec2f(sign(p.x),1.)*ring*.70710678;
+    let arc = select(length(p-cap), abs(r-ring), abs(angle)<=sweep*.5);
+    let colour = select(vec3f(.23,.24,.27), ICE, angle<=theta);
+    col = mix(col, colour, cover(arc-select(1.4,2.,large)));
+    return mix(col, ICE, cover(length(p-end)-select(3.8,5.5,large)));
 }
 
 fn mud(uv: vec2f) -> vec4f {
-    let p = uv * vec2f(1184., 694.);
-    var col = select(INK,PANEL,p.x < 292.);
-    var rule = min(abs(p.y-78.),min(abs(p.y-546.),abs(p.x-292.)));
-    if (p.y < 78.) {
-        let dividers = min(abs(p.x-581.),min(abs(p.x-841.),abs(p.x-1101.)));
-        rule = min(rule,max(dividers,abs(p.y-39.)-21.));
-        let q = p-vec2f(1143.,40.);
-        let arc = max(abs(length(q)-11.5)-1.3,min(-q.y,6.-abs(q.x)));
-        let stem = box(q+vec2f(0.,7.),vec2f(1.3,7.));
-        col = mix(col, mix(vec3f(.63),ICE,u.params[21]),cover(min(arc,stem)));
-    } else if (p.x < 292.) {
-        if (abs(p.y-201.) < 83.) {
-            col = dial((p-vec2f(146.,201.))/.88,1.-u.params[1],true,3u);
-        } else if (abs(p.y-380.) < 47.) {
-            let right = p.x >= 146.;
-            col = dial((p-vec2f(select(81.,211.,right),380.))/.85,
-                       select(u.params[6],u.params[16],right),false,select(6u,9u,right));
-        } else if (p.x>151. && abs(p.y-625.)<40.) {
-            col = dial((p-vec2f(211.,625.))/.71,u.params[17],false,12u);
-        }
-        rule = min(rule,max(abs(p.y-461.),abs(p.x-146.)-120.));
-    } else if (p.y > 546.) {
-        let sep = min(abs(p.x-461.),min(abs(p.x-681.),abs(p.x-913.)));
-        rule = min(rule,max(sep,abs(p.y-583.)-19.));
-        let q = p-vec2f(1087.5,584.);
+    let p = uv * vec2f(1184., 730.);
+    var col = INK;
+    if (p.y < 74.) {
+        let q = p-vec2f(1074.,37.);
+        let arc = max(abs(length(q)-9.)-1.1,min(-q.y,5.-abs(q.x)));
+        let stem = box(q+vec2f(0.,6.),vec2f(1.,5.));
+        col = mix(STRIP, mix(vec3f(.63),ICE,u.params[21]),cover(min(arc,stem)));
+    } else if (p.y >= 564.) {
+        let q = p-vec2f(1034.,607.);
         let on = u.params[20];
-        let slot = length(vec2f(max(abs(q.x)-7.5,0.),q.y))-9.;
-        col = mix(col,mix(vec3f(.30,.31,.35),ICE,on),cover(slot));
+        let slot = length(vec2f(max(abs(q.x)-7.5,0.),q.y))-9.5;
+        col = mix(vec3f(19.,20.,24.)/255.,mix(vec3f(.30,.31,.35),ICE,on),cover(slot));
         col = mix(col,mix(WHITE,INK,on),cover(length(q-vec2f(15.*on-7.5,0.))-6.5));
+    } else if (p.x < 400.) {
+        col = select(PANEL, STRIP, p.y>=384. && p.y<446.);
+        if (p.x<235. && abs(p.y-232.)<103.) {
+            col = dial(p-vec2f(122.5,232.),u.custom[12],true,3u);
+        } else if (abs(p.x-314.)<46. && p.y<358.) {
+            let lower = p.y>=231.;
+            col = dial(p-vec2f(314.,select(155.,302.,lower)),
+                       select(u.params[6],u.params[16],lower),false,select(6u,9u,lower));
+        }
     }
-    return vec4f(mix(col,RULE,cover(rule-.5)),1.);
+    return vec4f(col,1.);
 }

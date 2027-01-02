@@ -94,8 +94,8 @@ fn grain(p: vec2f, density: f32) -> f32 {
 }
 
 fn mud(uv: vec2f) -> vec4f {
-    let screen = uv*vec2f(892.,466.);
-    let p = (screen-vec2f(446.,199.))/vec2f(1.06*1.21,.815);
+    let screen = uv*vec2f(784.,490.);
+    let p = (screen-vec2f(392.,207.))/vec2f(1.043*1.21,.8625);
     let r = length(p);
     let dir = p/max(r,.01);
     let a = atan2(p.y,p.x);
@@ -134,9 +134,9 @@ fn mud(uv: vec2f) -> vec4f {
     let fold = cos(3.32*f+.62*roll+circulation);
     let depth = thick*sqrt(saturate(1.-q*q))*(1.+.28*ridge-.22/(1.+crease*crease*145.)+.06*ridged*fold);
     // Screen derivatives keep the relief independent of the host's UI scale.
-    let slope = vec2f(dpdx(depth),dpdy(depth))*u.resolution*vec2f(1.06,.815)/vec2f(892.,466.);
+    let slope = vec2f(dpdx(depth),dpdy(depth))*u.resolution*vec2f(1.043,.8625)/vec2f(784.,490.);
     let n = normalize(vec3f(-slope,1.));
-    let grid = floor(screen/vec2f(1.06,.815));
+    let grid = floor(screen/vec2f(1.043,.8625));
     let tangent = vec2f(-dir.y,dir.x);
     let transport = tangent*(6.*roll+4.*sin(circulation+a)+2.*swirl)+dir*(ripple+1.4*slip);
     var col = BASE;
@@ -160,20 +160,20 @@ fn mud(uv: vec2f) -> vec4f {
         let density = exp(-gap/(12.+20.*dust));
         let grains = grain((p-transport)*.54,density)+.84*grain((p+.58*transport)*.39,.7*density);
         let lum = saturate(grains)*smoothstep(108.,123.,r)*smoothstep(0.,.12,density);
-        col = mix(BASE,vec3f(.87,.89,.94),lum*(1.-smoothstep(176.,197.,abs(screen.y-199.))));
+        col = mix(BASE,vec3f(.87,.89,.94),lum*(1.-smoothstep(184.,206.,abs(screen.y-207.))));
     }
     col = mix(BASE,col,.25+.75*u.params[21]);
     // Fixed +/-100-cent ruler. One minor tick is two cents.
-    let x = screen.x-446.;
-    let y = screen.y-417.;
-    let tick = round(x/7.72);
+    let x = screen.x-392.;
+    let y = screen.y-450.;
+    let tick = round(x/6.86);
     let major = i32(tick)%10==0;
     let h = select(select(6.,11.,i32(tick)%5==0),17.,major);
     if (abs(tick)<=50. && y<=0. && y>=-h) {
-        let coverage = 1.-smoothstep(.15,1.15,abs(x-7.72*tick));
+        let coverage = 1.-smoothstep(.15,1.15,abs(x-6.86*tick));
         col = mix(col,select(vec3f(.33,.34,.37),vec3f(.67,.68,.73),major),coverage);
     }
-    let cursor = abs(x-386.*clamp(u.custom[1]/100.,-1.,1.));
+    let cursor = abs(x-343.*clamp(u.custom[1]/100.,-1.,1.));
     if (u.custom[0]>0. && u.params[21]>.5 && u.custom[2]>0. && y>=-34. && y<=3.) {
         col = mix(col,ICE,1.-smoothstep(-.5,.5,cursor-max(1.6,6.-(y+34.)*.67)));
     }

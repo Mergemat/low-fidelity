@@ -1,6 +1,6 @@
 namespace plugin
 
-// Ink Focus. The native scene owns gestures, keyboard focus, automation,
+// Ink. The native scene owns gestures, keyboard focus, automation,
 // presets and parameter values. The ink shader and the note editor consume
 // the existing pitch observations, independently of the audio buffers.
 fn node(mut v: mud.View, json: str) {
@@ -29,90 +29,98 @@ fn action(mut v: mud.View, id: str, title: str, handler: u64, x: f64, y: f64, wi
 }
 
 fn header(mut v: mud.View) {
-    label(mut v, "Pitch Please", 20.0, 39.0, 252.0, 25.0, "center", 600u64, "#d1d3da")
-    label(mut v, "Preset", 321.0, 23.0, 200.0)
-    node(mut v, "{\"type\":\"Text\",\"status\":\"preset\",\"text\":\"Default\",\"x\":321,\"y\":36,\"width\":210,\"height\":29,\"color\":\"#f2f3f5\",\"fontFamily\":\"Helvetica Neue\",\"fontSize\":23,\"weight\":600}")
-    arrow(mut v, 547.0, 39.0)
-    action(mut v, "bank", "Preset", 13u64, 302.0, 5.0, 267.0, 66.0)
+    label(mut v, "Pitch Please", 27.0, 37.0, 195.0, 26.0, "left", 600u64, "#e3e5ec")
+    label(mut v, "Preset", 236.0, 23.0, 170.0)
+    node(mut v, "{\"type\":\"Text\",\"status\":\"preset\",\"text\":\"Default\",\"x\":236,\"y\":33,\"width\":163,\"height\":30,\"color\":\"#f2f3f5\",\"fontFamily\":\"Helvetica Neue\",\"fontSize\":23,\"weight\":600}")
+    arrow(mut v, 409.0, 37.0)
+    action(mut v, "bank", "Preset", 13u64, 222.0, 5.0, 204.0, 64.0)
+    let chevron = mud.BoxOpts { fill: "#00000000", stroke: "#aaaeb9", stroke_width: 1.7 }
+    v.path("M5 0 L0 5 L5 10", 443.0, 32.0, 5.0, 10.0, chevron)
+    v.path("M0 0 L5 5 L0 10", 479.0, 32.0, 5.0, 10.0, chevron)
+    node(mut v, "{\"type\":\"Button\",\"action\":\"presetPrev\",\"label\":\"Previous preset\",\"x\":428,\"y\":10,\"width\":36,\"height\":54}")
+    node(mut v, "{\"type\":\"Button\",\"action\":\"presetNext\",\"label\":\"Next preset\",\"x\":464,\"y\":10,\"width\":36,\"height\":54}")
 
-    label(mut v, "Vocal Range", 610.0, 23.0, 186.0)
-    arrow(mut v, 807.0, 39.0)
-    action(mut v, "range", "Vocal Range", 10u64, 591.0, 5.0, 240.0, 66.0)
+    label(mut v, "Vocal Range", 542.0, 23.0, 175.0)
+    arrow(mut v, 732.0, 37.0)
+    action(mut v, "range", "Vocal Range", 10u64, 527.0, 5.0, 223.0, 64.0)
     v.bound.push("range")
-    // These native drag and text-entry regions follow the popover.
-    v.knob("tracking", 878.0, 92.0, 139.0, 72.0)
-    v.knob("reference", 1022.0, 92.0, 140.0, 72.0)
-
-    label(mut v, "Mode", 870.0, 23.0, 152.0)
-    choice(mut v, "mode", 870.0, 51.0, 184.0, 23.0)
-    arrow(mut v, 1067.0, 39.0)
+    label(mut v, "Mode", 793.0, 23.0, 140.0)
+    choice(mut v, "mode", 793.0, 48.0, 139.0, 23.0)
+    arrow(mut v, 943.0, 37.0)
     v.bound.push("mode")
-    action(mut v, "mode", "Mode", 12u64, 851.0, 5.0, 240.0, 66.0)
-    v.toggle("power", 1111.0, 5.0, 63.0, 66.0, mud.ControlOpts { label: "Correction" })
+    action(mut v, "mode", "Mode", 12u64, 778.0, 5.0, 184.0, 64.0)
+
+    action(mut v, "settings", "Settings", 16u64, 988.0, 10.0, 50.0, 54.0)
+    // The native text-entry and drag regions follow the Settings popover.
+    v.knob("tracking", 1060.0, 80.0, 96.0, 34.0)
+    v.knob("reference", 1044.0, 186.0, 84.0, 36.0)
+    v.toggle("power", 1050.0, 5.0, 128.0, 64.0, mud.ControlOpts { label: "Correction" })
 }
 
 fn dials(mut v: mud.View) {
-    label(mut v, "Retune", 26.0, 106.0, 240.0, 23.0, "center", 600u64, "#f2f3f5")
-    label(mut v, "180", 39.0, 267.0, 40.0, 15.0, "center")
-    label(mut v, "0", 213.0, 267.0, 40.0, 15.0, "center")
-    v.knob("glide", 36.0, 119.0, 220.0, 179.0)
+    label(mut v, "Retune", 12.0, 101.0, 221.0, 25.0, "center", 600u64, "#f2f3f5")
+    label(mut v, "180", 23.0, 315.0, 40.0, 15.0, "center")
+    label(mut v, "0", 183.0, 315.0, 40.0, 15.0, "center")
+    v.knob("glide", 12.0, 117.0, 221.0, 255.0)
 
     let names = ["Humanize", "Freedom"]
     let bindings = ["humanize", "freedom"]
-    let motion = ["Tolerance", "Transition"]
-    let notes = ["tolerance", "transition"]
     for i in 0..2u64 {
-        let x = 19.0 + 130.0 * i.to_f64()
-        label(mut v, names[i], x, 319.0, 124.0, 21.0, "center", 600u64, "#f2f3f5")
-        v.knob(bindings[i], x, 302.0, 124.0, 151.0)
-        label(mut v, motion[i], x, 485.0, 124.0, 18.0, "center")
-        v.knob(notes[i], x, 467.0, 124.0, 68.0)
+        let y = 97.0 + 147.0 * i.to_f64()
+        label(mut v, names[i], 244.0, y, 140.0, 20.0, "center", 600u64, "#f2f3f5")
+        v.knob(bindings[i], 244.0, y - 15.0, 140.0, 146.0)
     }
     // Preserve the host's Amount automation lane without an appended knob.
     v.bound.push("snap")
+    label(mut v, "Transition", 21.0, 415.0, 96.0)
+    v.knob("transition", 12.0, 389.0, 183.0, 52.0)
+    label(mut v, "Tolerance", 220.0, 415.0, 96.0)
+    v.knob("tolerance", 209.0, 389.0, 180.0, 52.0)
 }
 
 fn voice(mut v: mud.View) {
-    label(mut v, "Shift", 19.0, 574.0, 124.0, 18.0, "center")
-    v.knob("transpose", 19.0, 552.0, 124.0, 65.0)
-    label(mut v, "Formant", 19.0, 640.0, 124.0, 18.0, "center")
-    v.knob("formant", 19.0, 621.0, 124.0, 67.0)
-    label(mut v, "Vibrato", 149.0, 572.0, 124.0, 21.0, "center", 600u64, "#f2f3f5")
-    v.knob("vibrato", 149.0, 552.0, 124.0, 136.0)
+    let names = ["Shift", "Formant", "Vibrato"]
+    let bindings = ["transpose", "formant", "vibrato"]
+    for i in 0..3u64 {
+        let x = 21.0 + i.to_f64() * 125.0
+        label(mut v, names[i], x, 477.0, 108.0, 19.0, "center")
+        v.knob(bindings[i], x, 496.0, 108.0, 46.0)
+    }
 }
 
 fn keyboard(mut v: mud.View) {
-    label(mut v, "Key", 321.0, 570.0, 80.0)
-    arrow(mut v, 430.0, 594.0)
-    action(mut v, "root", "Key", 14u64, 313.0, 553.0, 135.0, 58.0)
+    label(mut v, "Key", 26.0, 607.0, 39.0, 19.0)
+    arrow(mut v, 114.0, 607.0)
+    action(mut v, "root", "Key", 14u64, 16.0, 578.0, 117.0, 58.0)
     v.bound.push("root")
-    label(mut v, "Scale", 493.0, 570.0, 148.0)
-    choice(mut v, "scale", 493.0, 595.0, 146.0)
-    arrow(mut v, 649.0, 594.0)
-    action(mut v, "scale", "Scale", 15u64, 482.0, 553.0, 181.0, 58.0)
+    label(mut v, "Scale", 158.0, 607.0, 54.0, 19.0)
+    choice(mut v, "scale", 216.0, 607.0, 111.0)
+    arrow(mut v, 337.0, 607.0)
+    action(mut v, "scale", "Scale", 15u64, 148.0, 578.0, 205.0, 58.0)
     v.bound.push("scale")
-    label(mut v, "Octaves", 716.0, 570.0, 122.0)
-    arrow(mut v, 865.0, 594.0)
-    action(mut v, "link", "Octaves", 11u64, 705.0, 553.0, 178.0, 58.0)
+    label(mut v, "Octaves", 736.0, 607.0, 74.0, 19.0)
+    arrow(mut v, 874.0, 607.0)
+    action(mut v, "link", "Octaves", 11u64, 723.0, 578.0, 169.0, 58.0)
     v.bound.push("link")
 
-    label(mut v, "MIDI target", 969.0, 584.0, 99.0, 19.0, "left", 600u64, "#f2f3f5")
-    v.toggle("perform", 963.0, 562.0, 146.0, 44.0, mud.ControlOpts { label: "MIDI target" })
-    v.path("M1 0 L1 8 L9 8 M1 8 A10 10 0 1 1 0 14", 1135.0, 571.0, 22.0, 25.0, mud.BoxOpts { fill: "#00000000", stroke: "#aaaeb9", stroke_width: 2.0 })
-    node(mut v, "{\"type\":\"Button\",\"id\":\"reset\",\"bind\":\"edited\",\"value\":0,\"label\":\"Reset notes\",\"x\":1123,\"y\":563,\"width\":42,\"height\":42}")
+    label(mut v, "MIDI target", 917.0, 607.0, 99.0, 19.0, "left", 600u64, "#f2f3f5")
+    v.toggle("perform", 906.0, 581.0, 155.0, 52.0, mud.ControlOpts { label: "MIDI target" })
+    v.path("M1 0 L1 6 L7 6 M1 6 A7.5 7.5 0 1 1 1 11", 1088.0, 599.0, 16.0, 16.0, mud.BoxOpts { fill: "#00000000", stroke: "#aaaeb9", stroke_width: 1.8 })
+    label(mut v, "Reset", 1114.0, 607.0, 56.0, 19.0)
+    node(mut v, "{\"type\":\"Button\",\"id\":\"reset\",\"bind\":\"edited\",\"value\":0,\"label\":\"Reset notes\",\"x\":1075,\"y\":581,\"width\":97,\"height\":52}")
     v.bound.push("edited")
 
     let notes = ["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"]
     for i in 0..12u64 {
-        action(mut v, "note$i", notes[i], 20u64 + i, 321.0 + i.to_f64() * 70.0, 624.0, 65.0, 50.0)
+        action(mut v, "note$i", notes[i], 20u64 + i, 26.0 + i.to_f64() * 569.0 / 6.0, 650.0, 533.0 / 6.0, 57.0)
     }
     for i in 1..7u64 { v.bound.push("keys$i") }
 }
 
 pub fn view() -> mud.View {
-    let v = mud.View.new(1184u64, 694u64, mud.ViewOpts { background: "#0e0f12" })
-    v.shader("Panel.wgsl", 0.0, 0.0, 1184.0, 694.0, mud.ShaderOpts { fps: 60u64, fill: "#0e0f12" })
-    v.shader("Veil.wgsl", 292.0, 79.0, 892.0, 466.0, mud.ShaderOpts {
+    let v = mud.View.new(1184u64, 730u64, mud.ViewOpts { background: "#0e0f12" })
+    v.shader("Panel.wgsl", 0.0, 0.0, 1184.0, 730.0, mud.ShaderOpts { fps: 60u64, fill: "#0e0f12" })
+    v.shader("Veil.wgsl", 400.0, 74.0, 784.0, 490.0, mud.ShaderOpts {
         fps: 60u64, fill: "#0e0f12",
         inputs: [
             mud.ShaderInput { kind: "Buffer", name: "sim", bytes: 2112u64 },
@@ -128,6 +136,6 @@ pub fn view() -> mud.View {
     // The final layer hosts the note readout, keyboard and transient menus.
     node(mut v, "{\"type\":\"Canvas\",\"source\":\"tap\",\"tapIndex\":2,\"onFrame\":1,\"x\":0,\"y\":0,\"width\":1,\"height\":1}")
     node(mut v, "{\"type\":\"Canvas\",\"source\":\"tap\",\"tapIndex\":3,\"onFrame\":2,\"x\":0,\"y\":0,\"width\":1,\"height\":1}")
-    node(mut v, "{\"type\":\"Canvas\",\"source\":\"tap\",\"tapIndex\":4,\"onFrame\":3,\"id\":\"ink\",\"x\":0,\"y\":0,\"width\":1184,\"height\":694}")
+    node(mut v, "{\"type\":\"Canvas\",\"source\":\"tap\",\"tapIndex\":4,\"onFrame\":3,\"id\":\"ink\",\"x\":0,\"y\":0,\"width\":1184,\"height\":730}")
     v
 }

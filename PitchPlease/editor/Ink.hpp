@@ -16,17 +16,29 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     enum Parameter { glide=1, root, scale, range, tracking, humanize, reference,
                      link, edited, firstMask, freedom=16, vibrato, transpose,
                      formant, midi, power, tolerance, transition, mode };
-    enum class Menu { none, ranges, octaves, modes, presets, keys, scales };
+    enum class Menu { none, ranges, octaves, modes, presets, keys, scales, settings };
     Menu menu = Menu::none;
     std::array<int, mode+1> values {};
     double pitch = 0, target = 0, cents = 0, silence = 0;
     bool pitchChanged = false;
     int octave = 0, cursor = -1;
+    std::function<double(int)> get;
     std::function<void(int, int)> set;
+    std::function<void(int, int)> drag;
+    std::function<void()> finishDrag;
     juce::AudioProcessor* processor = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
-    bool draggingRetune = false;
-    const Colour ink{0xff101114}, white{0xfff2f3f5}, accent{0xffabbfff}, sub{0xffaaaeb9};
+    enum class Drag { none, retune, tracking };
+    Drag dragging = Drag::none;
+    juce::Point<float> last;
+    bool moved = false, vertical = true;
+    double retuneTurn = 0;
+    // Only the dial is logarithmic. Host values and presets stay in ms.
+    // A 2 ms knee gives 0–10 ms just under 40% of the 270 degree sweep.
+    static double turnFor(double ms) { return 1. - std::log1p(ms / 2.) / std::log(91.); }
+    static int msFor(double turn) { return juce::roundToInt(2. * std::expm1((1.-turn) * std::log(91.))); }
+
+    const Colour ink{0xff101114}, white{0xfff2f3f5}, accent{0xffb1c6ff}, sub{0xffaaaeb9};
     static constexpr const char* names[] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     static constexpr const char* ranges[] = {"Auto","Bass / Baritone","Tenor / Alto","Soprano"};
 
@@ -57,7 +69,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             c.uniform(slot+2, std::tanh(.18*coreSpeed + .8*(film-core)));
         }
     };
-    std::array<Fluid,4> fluids;
+    std::array<Fluid,3> fluids;
 
     int signature() const { return 1 + values[root] + 12 * values[scale]; }
 
@@ -95,7 +107,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     }
 
     void syncControls() {
-        const bool open = menu == Menu::ranges;
+        const bool open = menu == Menu::settings;
         for (auto id : {"tracking","reference"})
             if (auto* knob = control(id)) knob->setVisible(open);
         // MUD draws the values separately. Remove the transparent hit regions
@@ -111,10 +123,10 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     struct Popup {
         float x, y, columnWidth;
         int columns, count;
-        float extension = 0;
+        float customHeight = 0;
         static constexpr float row = 38, inset = 7;
-        float height() const { return 2*inset + row*((count+columns-1)/columns); }
-        Box bounds() const { return {x,y,columnWidth*columns+2*inset+extension,height()}; }
+        float height() const { return customHeight ? customHeight : 2*inset + row*((count+columns-1)/columns); }
+        Box bounds() const { return {x,y,columnWidth*columns+2*inset,height()}; }
         bool fullFirstRow() const { return columns == 2 && count%2 == 1; }
         Box item(int index) const {
             if (fullFirstRow()) {
@@ -133,15 +145,16 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     Popup popup() const {
         Popup box {};
         switch (menu) {
-            case Menu::presets: return {311,83,241,1,processor->getNumPrograms()+2};
-            case Menu::ranges:  return {506,83,175,2,4,298};
-            case Menu::modes:   return {860,83,220,1,3};
-            case Menu::keys:    box = {313,0,78,3,12}; break;
-            case Menu::scales:  box = {482,0,176,1,4}; break;
-            case Menu::octaves: box = {662,0,122,2,7}; break;
+            case Menu::presets: return {222,69,241,1,processor->getNumPrograms()+2};
+            case Menu::ranges:  return {528,69,208,1,4};
+            case Menu::modes:   return {778,69,220,1,3};
+            case Menu::keys:    box = {16,0,78,3,12}; break;
+            case Menu::scales:  box = {148,0,176,1,4}; break;
+            case Menu::octaves: box = {636,0,122,2,7}; break;
+            case Menu::settings: return {879,69,279,1,0,164};
             case Menu::none: return {};
         }
-        box.y = 548 - box.height();
+        box.y = 578 - box.height();
         return box;
     }
 
@@ -159,6 +172,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             case Menu::keys:    return noteName(i);
             case Menu::scales:  return scales[i];
             case Menu::octaves: return i ? octaveName(i) : "All octaves";
+            case Menu::settings:
             case Menu::none:    return {};
         }
         return {};
@@ -177,6 +191,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             case Menu::keys:    return values[root];
             case Menu::scales:  return values[scale];
             case Menu::octaves: return octave;
+            case Menu::settings:
             case Menu::none:    return -1;
         }
         return -1;
@@ -243,18 +258,19 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
                 octave = index;
                 set(link,octave == 0 ? 1 : 0);
                 break;
+            case Menu::settings:
             case Menu::none: break;
         }
     }
 
     juce::Point<float> design(juce::Point<float> p) const {
-        return {p.x*1184 / std::max(1,getWidth()), p.y*694 / std::max(1,getHeight())};
+        return {p.x*1184 / std::max(1,getWidth()), p.y*730 / std::max(1,getHeight())};
     }
 
     bool hitTest(int x, int y) override {
         auto p = design({float(x),float(y)});
-        if (menu == Menu::none) return Box(36,119,220,179).contains(p);
-        return !(menu == Menu::ranges && (Box(878,92,139,72).contains(p) || Box(1022,92,140,72).contains(p)));
+        if (menu == Menu::none) return Box(12,117,221,255).contains(p);
+        return !(menu == Menu::settings && (Box(1060,80,96,34).contains(p) || Box(1044,186,84,36).contains(p)));
     }
 
     void mouseMove(const juce::MouseEvent& e) override {
@@ -263,20 +279,34 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         if (row >= 0 && row != cursor) { cursor = row; repaint(); }
     }
 
-    // Only reverse the gesture in the editor. The native control still
-    // handles host automation, fine drag, numerical input and double-click.
-    static juce::MouseEvent reversed(const juce::MouseEvent& e) {
-        return e.withNewPosition(juce::Point<float>{e.position.x,e.position.x-e.position.y});
+    void trackAt(float x) {
+        drag(tracking,juce::roundToInt(std::clamp((1150.f-x)/249.f,0.f,1.f)*100));
     }
 
     void mouseDown(const juce::MouseEvent& e) override {
         if (e.eventComponent != this) return;
+        const auto p = design(e.position);
         if (menu == Menu::none) {
-            draggingRetune = true;
-            if (auto* dial = control("glide")) dial->mouseDown(reversed(e));
+            if (e.mods.isPopupMenu() || e.mods.isAltDown() || e.getNumberOfClicks() >= 2) {
+                if (auto* dial = control("glide")) dial->mouseDown(e);
+            } else if (e.mods.isLeftButtonDown()) {
+                dragging = Drag::retune;
+                retuneTurn = turnFor(get(glide));
+                last = p;
+                moved = false;
+            }
             return;
         }
-        const auto p = design(e.position);
+        if (menu == Menu::settings && e.mods.isLeftButtonDown()) {
+            if (Box(892,115,267,28).contains(p)) {
+                dragging = Drag::tracking;
+                trackAt(p.x);
+            } else if (Box(1014,186,30,36).contains(p)) {
+                set(reference,std::max(415,juce::roundToInt(get(reference))-1));
+            } else if (Box(1128,186,36,36).contains(p)) {
+                set(reference,std::min(466,juce::roundToInt(get(reference))+1));
+            }
+        }
         const auto box = popup();
         const int row = box.at(p);
         if (row >= 0) select(row);
@@ -284,42 +314,61 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
-        if (e.eventComponent == this && draggingRetune)
-            if (auto* dial = control("glide")) dial->mouseDrag(reversed(e));
+        if (e.eventComponent != this || dragging == Drag::none) return;
+        const auto p = design(e.position);
+        if (dragging == Drag::tracking) return trackAt(p.x);
+        const auto delta = p-last;
+        if (!moved) {
+            if (delta.getDistanceFromOrigin() < 2.5f) return;
+            vertical = std::abs(delta.y) >= std::abs(delta.x);
+            moved = true;
+        }
+        last = p;
+        const double distance = vertical ? -delta.y : delta.x;
+        retuneTurn = std::clamp(retuneTurn + distance*(e.mods.isShiftDown() ? .14 : 1.)/220.,0.,1.);
+        drag(glide,msFor(retuneTurn));
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
         auto* knob = e.eventComponent;
         if (knob == this) {
-            if (!std::exchange(draggingRetune,false)) return;
+            const auto gesture = std::exchange(dragging,Drag::none);
+            if (gesture == Drag::none) return;
+            finishDrag();
+            if (gesture != Drag::retune || moved) return;
             knob = control("glide");
             if (!knob) return;
-            knob->mouseUp(reversed(e));
         }
         if (!e.mouseWasClicked() || e.getNumberOfClicks() != 1 || e.mods.isPopupMenu() || e.mods.isAltDown()) return;
         const auto id = knob->getComponentID();
-        const auto y = design(e.getEventRelativeTo(this).position).y;
-        if ((id == "glide" && y < 258) || ((id == "humanize" || id == "freedom") && y < 422) ||
-            (id == "vibrato" && y < 657) || ((id == "tracking" || id == "reference") && y < 125) ||
-            (id == "transpose" && y < 585) || (id == "formant" && y < 651) ||
-            ((id == "tolerance" || id == "transition") && y < 496)) return;
+        const auto p = design(e.getEventRelativeTo(this).position);
+        if ((id == "glide" && p.y < 329) || (id == "humanize" && p.y < 198) ||
+            (id == "freedom" && p.y < 345) || (id == "transition" && p.x < 114) ||
+            (id == "tolerance" && p.x < 310)) return;
         knob->keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+    }
+
+    void stepRetune(int ms) {
+        set(glide,std::clamp(juce::roundToInt(get(glide))+ms,0,180));
     }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
         if (e.eventComponent == this && menu == Menu::none && wheel.deltaY != 0)
-            set(glide,std::clamp(values[glide]+(wheel.deltaY > 0 ? -1 : 1),0,180));
+            stepRetune(wheel.deltaY > 0 ? -1 : 1);
     }
 
     bool keyPressed(const juce::KeyPress& k, juce::Component* source) override {
         using Key = juce::KeyPress;
         if (source != control("glide")) return false;
-        for (auto pair : {std::pair{Key::leftKey,Key::rightKey},std::pair{Key::upKey,Key::downKey},
-                          std::pair{Key::homeKey,Key::endKey},std::pair{Key::pageUpKey,Key::pageDownKey}}) {
-            if (k == pair.first || k == pair.second)
-                return source->keyPressed(Key(k == pair.first ? pair.second : pair.first,k.getModifiers(),0));
-        }
-        return false;
+        const int code = k.getKeyCode();
+        if (code == Key::leftKey || code == Key::downKey) stepRetune(1);
+        else if (code == Key::rightKey || code == Key::upKey) stepRetune(-1);
+        else if (code == Key::pageUpKey) stepRetune(-10);
+        else if (code == Key::pageDownKey) stepRetune(10);
+        else if (code == Key::homeKey) set(glide,180);
+        else if (code == Key::endKey) set(glide,0);
+        else return false;
+        return true;
     }
 
     bool keyPressed(const juce::KeyPress& k) override {
@@ -327,6 +376,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         if (menu == Menu::none) return false;
         const auto box = popup();
         if (k == Key::escapeKey) show(Menu::none);
+        else if (menu == Menu::settings) return false;
         else if (k == Key::returnKey || k == Key::spaceKey) select(cursor);
         else if (k == Key::leftKey || k == Key::upKey) cursor = std::max(0,cursor-(k == Key::upKey ? box.columns : 1));
         else if (k == Key::rightKey || k == Key::downKey) {
@@ -374,31 +424,57 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         text(g,unit,x+width+gap,y+size*.10f,units+2,small,sub,false,true);
     }
 
+    void drawVoice(Graphics& g, Parameter id, float x, float range) const {
+        const bool bipolar = id != vibrato;
+        g.setColour(Colour(0xff101115));
+        g.fillRoundedRectangle(x,496,108,46,6);
+        number(g,id,bipolar ? "st" : "%",x+54,518,24,.5f);
+        const float zero = bipolar ? x+54 : x;
+        const float end = zero + (bipolar ? 54.f : 108.f)*values[id]/range;
+        g.setColour(accent.withAlpha(.48f));
+        g.fillRect(std::min(zero,end),540.f,std::abs(end-zero),2.f);
+        g.setColour(accent);
+        g.fillRect(std::clamp(end-3,x,x+102),540.f,6.f,2.f);
+    }
+
     void drawValues(Graphics& g) const {
-        text(g,ranges[values[range]],610,51,177,23,white,true,true);
-        number(g,glide,"ms",146,276,33,.5f);
-        number(g,humanize,"%",81,436,24,.5f);
-        number(g,freedom,"%",211,436,24,.5f);
-        number(g,tolerance,"ct",81,511,23,.5f);
-        number(g,transition,"ms",211,511,23,.5f);
-        if (values[midi]) {
-            g.setColour(Colour(0x9917181c));
-            g.fillRect(17,467,126,70);
+        text(g,ranges[values[range]],542,48,177,23,white,true,true);
+        text(g,"Bypass",1094,37,74,19,values[power] ? sub : accent,true,true);
+        juce::Path gear;
+        for (int i = 0; i < 24; ++i) {
+            const float angle = juce::MathConstants<float>::twoPi * (i-.5f)/24;
+            const float r = i%4 < 2 ? 10.f : 8.f;
+            const float x = 1013+r*std::sin(angle), y = 37-r*std::cos(angle);
+            if (i == 0) gear.startNewSubPath(x,y);
+            else gear.lineTo(x,y);
         }
-        number(g,transpose,"st",81,599,23,.5f);
-        number(g,formant,"st",81,665,23,.5f);
-        number(g,vibrato,"%",211,670,23,.5f);
+        gear.closeSubPath();
+        gear.addEllipse(1009.5f,33.5f,7,7);
+        g.setColour(menu == Menu::settings ? accent : Colour(0xffd3d6df));
+        g.strokePath(gear,juce::PathStrokeType(1.8f,juce::PathStrokeType::curved));
+        number(g,glide,"ms",122.5f,348,38,.5f);
+        number(g,humanize,"%",314,211,22,.5f);
+        number(g,freedom,"%",314,358,22,.5f);
+        number(g,transition,"ms",180,415,22,1);
+        number(g,tolerance,"ct",379,415,22,1);
+        if (values[midi]) {
+            g.setColour(Colour(0x99141519));
+            g.fillRect(209,389,180,52);
+        }
+        drawVoice(g,transpose,21,120);
+        drawVoice(g,formant,146,40);
+        drawVoice(g,vibrato,271,150);
     }
 
     void drawPitch(Graphics& g) const {
         const int m = juce::roundToInt(pitch);
         const bool sharp = m && names[m%12][1];
         const auto fg = values[power] ? white : sub;
-        const float cx = !m ? 738 : sharp ? 717 : 728;
+        const float cx = !m ? 792 : sharp ? 771 : 777;
         text(g, m ? String(names[m%12]).substring(0,1) : String::charToString(0x2013),
-             cx-78, 258, 156, sharp ? 154 : 166, fg);
-        if (sharp) text(g,String::charToString(0x266f),754,226,52,57,fg);
-        if (m) text(g,String(m/12-1),sharp ? 754 : 767,sharp ? 273 : 225,52,49,fg);
+             cx-78, 268, 156, sharp ? 154 : 166, fg);
+        if (sharp) text(g,String::charToString(0x266f),808,236,52,57,fg);
+        if (m) text(g,String(m/12-1),sharp ? 808 : 809,sharp ? 283 : 231,52,49,fg);
         int any = 0;
         for (int i = 0; i < 6; ++i) any |= mask(i);
         String status;
@@ -412,9 +488,9 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             else if (cents >= .05) status = "+";
             status += String(std::abs(cents),1) + " ct";
         }
-        text(g,status,628,337,220,numeric ? 32 : 24,values[power] ? accent : sub,true,false,numeric);
+        text(g,status,682,351,220,numeric ? 32 : 24,values[power] ? accent : sub,true,false,numeric);
         for (int i = -5; i <= 5; ++i)
-            text(g,(i>0 ? "+" : "")+String(i*20),703+i*77.2f,518,70,17,i ? sub : white,false,false,true);
+            text(g,(i>0 ? "+" : "")+String(i*20),757+i*68.6f,544,70,17,i ? sub : white,false,false,true);
     }
 
     static String octaveName(int n) {
@@ -422,34 +498,34 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     }
 
     void drawKeys(Graphics& g) const {
-        text(g,noteName(values[root]),321,595,95,22,white,true,true);
-        text(g,octaveName(octave),716,595,133,22,white,true,true);
+        text(g,noteName(values[root]),68,607,39,22,white,true,true);
+        text(g,octaveName(octave),815,607,55,21,white,true,true);
         const int activeNote = juce::roundToInt(target);
         for (int i = 0; i < 12; ++i) {
             const int count = enabledRows(i);
             const bool mixed = !octave && count && count < 6;
             const bool playing = values[power] && !values[midi] && activeNote && activeNote%12 == i &&
                                  (!octave || activeNote/12-1 == octave);
-            const float x = 321.f+70*i;
+            const float x = 26.f+569.f*i/6.f;
             g.setColour(playing ? accent : Colour(count && !mixed ? 0xff303749 : 0xff1c1e24));
-            g.fillRoundedRectangle(x,624,65,50,3);
+            g.fillRoundedRectangle(x,650,533.f/6,57,3);
             if (mixed && !playing) {
                 g.setColour(Colour(0xff303749));
-                g.fillRoundedRectangle(x,624,65,25,3);
+                g.fillRoundedRectangle(x,650,533.f/6,28.5f,3);
             }
             if (count) {
                 g.setColour(accent);
-                g.fillRect(x+1,624.f,mixed ? 31.5f : 63.f,2.6f);
+                g.fillRect(x+1,650.f,mixed ? 43.4f : 86.8f,3.f);
             }
             auto name = noteName(i);
             if (octave) name += String(octave);
-            text(g,name,x,650,65,21,playing ? ink : count ? white : Colour(0xff858996));
+            text(g,name,x,679,533.f/6,22,playing ? ink : count ? white : Colour(0xff858996));
         }
         if (values[midi]) {
             g.setColour(Colour(0xa30e0f12));
-            g.fillRect(298,550,606,63);
-            g.fillRect(1122,550,58,63);
-            g.fillRect(315,622,849,56);
+            g.fillRect(16,578,876,58);
+            g.fillRect(1075,578,97,58);
+            g.fillRect(24,648,1136,61);
         }
     }
 
@@ -459,9 +535,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         const auto panel = box.bounds();
         g.setColour(Colour(0x57000000));
         g.fillRoundedRectangle(panel.expanded(2).translated(0,4),9);
-        g.setColour(Colour(0xff3a3c45));
-        g.fillRoundedRectangle(panel.expanded(1),7);
-        g.setColour(Colour(0xff1c1d22));
+        g.setColour(Colour(0xff202127));
         g.fillRoundedRectangle(panel,6);
         for (int i = 0; i < box.count; ++i) {
             const auto item = box.item(i);
@@ -472,10 +546,6 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             }
             const bool file = menu == Menu::presets && i >= processor->getNumPrograms();
             const float x = item.getX()+12, y = item.getCentreY();
-            if (file && i == processor->getNumPrograms()) {
-                g.setColour(Colour(0xff3a3c45));
-                g.fillRect(x,item.getY(),item.getWidth()-24,1.f);
-            }
             const float content = item.getWidth() - (menu == Menu::modes ? 96 : 42);
             text(g,itemName(i),x,y,content,19,chosen ? accent : file ? sub : white,chosen,true);
             if (menu == Menu::modes) {
@@ -489,18 +559,26 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
                 g.drawLine(right-7,y+4,right,y-4,1.8f);
             }
         }
-        if (menu == Menu::ranges) {
-            g.setColour(Colour(0xff3a3c45));
-            g.fillRect(872,103,1,50);
-            text(g,"Pitch tracking",887,114,122,17,sub,false);
-            text(g,"A4 reference",1031,114,122,17,sub,false);
-            number(g,tracking,"%",948,142,23,.5f);
-            number(g,reference,"Hz",1092,142,23,.5f);
+        if (menu == Menu::settings) {
+            text(g,"Tracking",900,97,140,20,white,true,true);
+            number(g,tracking,"%",1150,97,22,1);
+            const float width = 249.f*(1.f-values[tracking]*.01f);
+            g.setColour(Colour(0xff444752));
+            g.fillRoundedRectangle(901,127,249,4,2);
+            g.setColour(accent);
+            g.fillRoundedRectangle(901,127,width,4,2);
+            g.fillEllipse(894+width,122,14,14);
+            text(g,"Noisy / Relaxed",900,154,130,16,sub,false,true);
+            text(g,"Studio / Strict",1057,154,100,16,sub,false);
+            text(g,"A4 reference",900,204,117,19,white,false,true);
+            text(g,String::charToString(0x2212),1014,204,30,25,sub,false);
+            number(g,reference,"Hz",1086,204,22,.5f);
+            text(g,"+",1128,204,36,25,sub,false);
         }
     }
 
     void paint(Graphics& g) override {
-        g.addTransform(juce::AffineTransform::scale(getWidth()/1184.f,getHeight()/694.f));
+        g.addTransform(juce::AffineTransform::scale(getWidth()/1184.f,getHeight()/730.f));
         drawPitch(g);
         drawValues(g);
         drawKeys(g);
@@ -534,25 +612,30 @@ public:
             values[i] = juce::roundToInt(c.get(i)*precision);
         }
         if (values[link] && !previous[link]) octave = 0;
-        constexpr Menu menus[] = {Menu::ranges, Menu::octaves, Menu::modes, Menu::presets, Menu::keys, Menu::scales};
-        if (handler >= 10 && handler < 16) return show(menus[handler-10]);
+        constexpr Menu menus[] = {Menu::ranges, Menu::octaves, Menu::modes, Menu::presets, Menu::keys, Menu::scales, Menu::settings};
+        if (handler >= 10 && handler < 17) return show(menus[handler-10]);
         if (handler >= 20 && handler < 32 && !values[midi]) return editNote(c,handler-20);
         if (handler != 3) return;
 
         const auto previousCents = cents;
         if (silence == 0 || silence > .31) cents = pitch ? c.signal : 0.;
         c.uniform(1,cents);
-        fluids[0].advance(c,3,1.-c.normalized(glide));
+        const double turn = dragging == Drag::retune ? retuneTurn : turnFor(c.get(glide));
+        c.uniform(12,turn);
+        fluids[0].advance(c,3,turn);
         fluids[1].advance(c,6,c.normalized(humanize));
         fluids[2].advance(c,9,c.normalized(freedom));
-        fluids[3].advance(c,12,c.normalized(vibrato));
         if (!getParentComponent()) {
             c.setInterceptsMouseClicks(false,true);
             c.addAndMakeVisible(*this);
             setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
             processor = findParentComponentOfClass<juce::AudioProcessorEditor>()->getAudioProcessor();
             if (auto* dial = control("glide")) dial->addKeyListener(this);
+            get = [&c](int i){ return c.get(i); };
             set = [&c](int i,int v){ c.set(i,v); };
+            // Keep one native automation gesture open across all pointer moves.
+            drag = [&c](int i,int v){ c.down = 1; c.set(i,v); };
+            finishDrag = [&c]{ c.finish(); };
             for (auto id : {"humanize","freedom","tracking","reference","transpose",
                             "formant","vibrato","tolerance","transition"})
                 if (auto* knob = control(id)) knob->addMouseListener(this,false);
@@ -565,9 +648,9 @@ public:
         setBounds(c.getLocalBounds());
         if (values != previous) repaint();
         else if (pitchChanged || previousCents != cents) {
-            const auto scaleToWindow = juce::AffineTransform::scale(getWidth()/1184.f,getHeight()/694.f);
-            repaint(Box(610,174,256,198).transformedBy(scaleToWindow).getSmallestIntegerContainer());
-            if (pitchChanged) repaint(Box(315,622,849,56).transformedBy(scaleToWindow).getSmallestIntegerContainer());
+            const auto scaleToWindow = juce::AffineTransform::scale(getWidth()/1184.f,getHeight()/730.f);
+            repaint(Box(664,174,256,208).transformedBy(scaleToWindow).getSmallestIntegerContainer());
+            if (pitchChanged) repaint(Box(24,648,1136,61).transformedBy(scaleToWindow).getSmallestIntegerContainer());
         }
     }
 };
