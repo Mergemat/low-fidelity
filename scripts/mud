@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The Pitch Please desktop target uses MUD's native canvas callbacks.
+# Keep the SDK and every other CLI invocation unchanged.
+if [[ ${1:-} == build && ${2:-} == PitchPlease ]]; then
+  export PITCH_PLEASE_JUCE_DIR="${MUD_JUCE_DIR:-}"
+  export MUD_JUCE_DIR="$PWD/PitchPlease/editor"
+fi
 if [[ -n ${MUD_CLI:-} ]]; then
   exec "$MUD_CLI" "$@"
 fi
