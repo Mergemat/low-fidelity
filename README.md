@@ -2,7 +2,7 @@
 
 [Pitch Please](PitchPlease) is a vocal pitch-correction plugin built with [MUD](https://mud.omarov.sh/). Choose a scale, edit the allowed notes or use MIDI to set the target pitch.
 
-[Download Pitch Please 0.1.3](https://github.com/Mergemat/low-fidelity/releases/tag/PitchPlease-v0.1.3) for **VST3 and standalone** on macOS (Apple Silicon and Intel), Windows x64 and Linux (x64 and ARM64). The macOS download also includes an **Audio Unit**. Mac builds are ad hoc signed and unnotarized.
+[Download Pitch Please 0.1.5](https://github.com/Mergemat/low-fidelity/releases/tag/PitchPlease-v0.1.5) for **VST3 and standalone** on macOS (Apple Silicon), Windows x64 and Linux (x64 and ARM64). The macOS download also includes an **Audio Unit**. Mac builds are ad hoc signed and unnotarized.
 
 For Pitch Please, see the [earlier measurements](verification/PitchPlease/arrival.md)
 and the [tuning guide and listening tests](verification/PitchPlease/results.md).
@@ -34,12 +34,12 @@ The benchmark runs automated 64-frame callbacks at 48 kHz. The callback budget i
 
 ## Releases
 
-To release version 0.1.4, set the version in [mud.toml](PitchPlease/mud.toml) and [plugin.blood](PitchPlease/src/plugin.blood) to `0.1.4`, commit and push the change, then tag that commit.
+To release version 0.1.6, set the version in [mud.toml](PitchPlease/mud.toml) and [plugin.blood](PitchPlease/src/plugin.blood) to `0.1.6`, commit and push the change, then tag that commit.
 
 ```sh
-bash scripts/release.sh plan PitchPlease-v0.1.4
-git tag -a PitchPlease-v0.1.4 -m "Pitch Please 0.1.4"
-git push origin PitchPlease-v0.1.4
+bash scripts/release.sh plan PitchPlease-v0.1.6
+git tag -a PitchPlease-v0.1.6 -m "Pitch Please 0.1.6"
+git push origin PitchPlease-v0.1.6
 ```
 
 [CI](https://github.com/Mergemat/low-fidelity/actions/workflows/plugins.yml) checks the tag, tests Pitch Please and validates its native builds before publishing four downloads, matching sources and `SHA256SUMS`. Pull requests run tests. Use **Run workflow** to validate builds without publishing.
