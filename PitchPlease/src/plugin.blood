@@ -200,7 +200,7 @@ impl mud.Plugin for PitchPlease {
             name: "PitchPlease",
             code: "Crp7",
             vendor: "Low Fidelity",
-            version: "0.1.3",
+            version: "0.1.4",
             kind: .Effect,
             midi_in: true,
             max_latency_ms: 50.0,
