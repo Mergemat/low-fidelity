@@ -81,10 +81,11 @@ fn mud(uv: vec2f) -> vec4f {
         let stem = box(q+vec2f(0.,6.),vec2f(1.,5.));
         col = mix(STRIP, mix(vec3f(.63),ICE,u.params[21]),cover(min(arc,stem)));
     } else if (p.y >= 564.) {
-        let q = p-vec2f(1034.,607.);
-        let on = u.params[20];
+        let link = p.x < 780.;
+        let q = p-vec2f(select(1034.,526.,link),594.);
+        let on = select(u.params[20],u.params[8],link);
         let slot = length(vec2f(max(abs(q.x)-7.5,0.),q.y))-9.5;
-        col = mix(vec3f(19.,20.,24.)/255.,mix(vec3f(.30,.31,.35),ICE,on),cover(slot));
+        col = mix(STRIP,mix(vec3f(.30,.31,.35),ICE,on),cover(slot));
         col = mix(col,mix(WHITE,INK,on),cover(length(q-vec2f(15.*on-7.5,0.))-6.5));
     } else if (p.x < 400.) {
         col = select(PANEL, STRIP, p.y>=384. && p.y<446.);

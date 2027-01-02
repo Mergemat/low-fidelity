@@ -16,12 +16,12 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
     enum Parameter { glide=1, root, scale, range, tracking, humanize, reference,
                      link, edited, firstMask, freedom=16, vibrato, transpose,
                      formant, midi, power, tolerance, transition, mode };
-    enum class Menu { none, ranges, octaves, modes, presets, keys, scales, settings };
+    enum class Menu { none, ranges, modes, presets, keys, scales, settings };
     Menu menu = Menu::none;
     std::array<int, mode+1> values {};
     double pitch = 0, target = 0, cents = 0, silence = 0;
     bool pitchChanged = false;
-    int octave = 0, cursor = -1;
+    int cursor = -1;
     std::function<double(int)> get;
     std::function<void(int, int)> set;
     std::function<void(int, int)> drag;
@@ -80,21 +80,20 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         return (rotated & 4095) | (rotated >> 12);
     }
 
-    int enabledRows(int key) const {
-        int count = 0;
-        for (int row = 0; row < 6; ++row)
-            if ((!octave || row+1 == octave) && (mask(row) & (1 << key))) ++count;
-        return count;
-    }
+    static constexpr int firstNote = 24; // C1
+    static constexpr int numOctaves = 6;
+    static constexpr int numKeys = 12*numOctaves;
 
     template<class Canvas>
-    void editNote(Canvas& c, int key) {
-        const int bit = 1 << key;
-        const bool clear = enabledRows(key) == (octave ? 1 : 6);
-        // Materialise all six masks before publishing a new signature.
-        for (int row = 0; row < 6; ++row) {
+    void editNote(Canvas& c, int index) {
+        const int octave = index / 12;
+        const int bit = 1 << (index % 12);
+        // Linking never discards existing octave edits. A click sets just
+        // this pitch class to the new state of the clicked key in each row.
+        const bool clear = (mask(octave) & bit) != 0;
+        for (int row = 0; row < numOctaves; ++row) {
             int bits = mask(row);
-            if (!octave || row+1 == octave) bits = clear ? bits & ~bit : bits | bit;
+            if (values[link] || row == octave) bits = clear ? bits & ~bit : bits | bit;
             if (bits != values[firstMask+row]) c.set(firstMask+row, bits);
         }
         c.set(edited, signature());
@@ -106,6 +105,10 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         return editor ? editor->findChildWithID(id) : nullptr;
     }
 
+    const Box keyboardArea{22,621,1140,94};
+    using ButtonRef = juce::Component::SafePointer<juce::Component>;
+    std::array<ButtonRef,numKeys> piano;
+
     void syncControls() {
         const bool open = menu == Menu::settings;
         for (auto id : {"tracking","reference"})
@@ -114,8 +117,8 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         // too, since the host can dispatch a drag to a disabled component.
         for (auto id : {"root","scale","link","tolerance","reset"})
             if (auto* item = control(id)) item->setVisible(!values[midi]);
-        for (int i = 0; i < 12; ++i)
-            if (auto* note = control("note"+String(i))) note->setVisible(!values[midi]);
+        for (auto& note : piano)
+            if (note) note->setVisible(!values[midi]);
     }
 
     // All selectors use the same row geometry, hit testing and focus path.
@@ -127,12 +130,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         static constexpr float row = 38, inset = 7;
         float height() const { return customHeight ? customHeight : 2*inset + row*((count+columns-1)/columns); }
         Box bounds() const { return {x,y,columnWidth*columns+2*inset,height()}; }
-        bool fullFirstRow() const { return columns == 2 && count%2 == 1; }
         Box item(int index) const {
-            if (fullFirstRow()) {
-                if (index == 0) return {x+inset,y+inset,2*columnWidth,row};
-                ++index;
-            }
             return {x+inset+columnWidth*(index%columns), y+inset+row*(index/columns), columnWidth,row};
         }
         int at(juce::Point<float> p) const {
@@ -150,11 +148,10 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             case Menu::modes:   return {778,69,220,1,3};
             case Menu::keys:    box = {16,0,78,3,12}; break;
             case Menu::scales:  box = {148,0,176,1,4}; break;
-            case Menu::octaves: box = {636,0,122,2,7}; break;
             case Menu::settings: return {879,69,279,1,0,164};
             case Menu::none: return {};
         }
-        box.y = 578 - box.height();
+        box.y = 566 - box.height();
         return box;
     }
 
@@ -171,7 +168,6 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             case Menu::modes:   return modes[i];
             case Menu::keys:    return noteName(i);
             case Menu::scales:  return scales[i];
-            case Menu::octaves: return i ? octaveName(i) : "All octaves";
             case Menu::settings:
             case Menu::none:    return {};
         }
@@ -190,7 +186,6 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             case Menu::modes:   return values[mode];
             case Menu::keys:    return values[root];
             case Menu::scales:  return values[scale];
-            case Menu::octaves: return octave;
             case Menu::settings:
             case Menu::none:    return -1;
         }
@@ -254,10 +249,6 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
                 set(parameter,index);
                 break;
             }
-            case Menu::octaves:
-                octave = index;
-                set(link,octave == 0 ? 1 : 0);
-                break;
             case Menu::settings:
             case Menu::none: break;
         }
@@ -380,8 +371,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         else if (k == Key::returnKey || k == Key::spaceKey) select(cursor);
         else if (k == Key::leftKey || k == Key::upKey) cursor = std::max(0,cursor-(k == Key::upKey ? box.columns : 1));
         else if (k == Key::rightKey || k == Key::downKey) {
-            const bool skipRow = k == Key::downKey && !(box.fullFirstRow() && cursor == 0);
-            cursor = std::min(box.count-1,cursor+(skipRow ? box.columns : 1));
+            cursor = std::min(box.count-1,cursor+(k == Key::downKey ? box.columns : 1));
         }
         else return false;
         repaint();
@@ -476,7 +466,7 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
         if (sharp) text(g,String::charToString(0x266f),808,236,52,57,fg);
         if (m) text(g,String(m/12-1),sharp ? 808 : 809,sharp ? 283 : 231,52,49,fg);
         int any = 0;
-        for (int i = 0; i < 6; ++i) any |= mask(i);
+        for (int i = 0; i < numOctaves; ++i) any |= mask(i);
         String status;
         if (!values[power]) status = "Bypassed";
         else if (values[midi] && !target) status = "MIDI " + String::charToString(0x2014);
@@ -493,40 +483,74 @@ class CanvasProgram final : public juce::Component, private juce::KeyListener {
             text(g,(i>0 ? "+" : "")+String(i*20),757+i*68.6f,544,70,17,i ? sub : white,false,false,true);
     }
 
-    static String octaveName(int n) {
-        return n ? "C"+String(n)+String::charToString(0x2013)+"B"+String(n) : "All";
+    // Print a short ordered-dither edge into the lit key. The tile is static
+    // so a held note stays still, independent of level or repaint frequency.
+    juce::Image makeKeyLight() const {
+        constexpr int bayer[] = {0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
+        juce::Image tile(juce::Image::RGB,4,96,false);
+        for (int y = 0; y < tile.getHeight(); ++y)
+            for (int x = 0; x < 4; ++x)
+                tile.setPixelAt(x,y, y+3 > 2*bayer[4*(y%4)+x] ? accent : Colour(0xff42506a));
+        return tile;
+    }
+    const juce::Image keyLight = makeKeyLight();
+
+    void drawKey(Graphics& g, int key, bool sharp) const {
+        auto* button = piano[key].getComponent();
+        if (!button) return;
+        // Use the host's rounded bounds, including at fractional zoom. The
+        // canvas and the buttons are siblings in different coordinate spaces.
+        const auto bounds = getLocalArea(button,button->getLocalBounds()).toFloat();
+        const auto area = bounds.transformedBy(juce::AffineTransform::scale(1184.f/getWidth(),730.f/getHeight()));
+        const auto face = sharp ? area : area.reduced(.75f,0.f);
+        const int note = firstNote + key;
+        const bool playing = values[power] && juce::roundToInt(target) == note;
+        const bool heard = juce::roundToInt(pitch) == note;
+        const bool allowed = !values[midi] && (mask(key/12) & (1 << (key%12))) != 0;
+        if (playing) {
+            g.setTiledImageFill(keyLight,0,juce::roundToInt(face.getY()),1.f);
+        } else {
+            const Colour natural(allowed ? 0xff454850 : 0xff292b31);
+            const Colour accidental(allowed ? 0xff0b0c0f : 0xff17181c);
+            g.setColour(sharp ? accidental : natural);
+        }
+        if (sharp) {
+            juce::Path shape;
+            shape.addRoundedRectangle(face.getX(),face.getY(),face.getWidth(),face.getHeight(),
+                                      2.5f,2.5f,false,false,true,true);
+            g.fillPath(shape);
+        } else {
+            g.fillRoundedRectangle(face,2.5f);
+        }
+
+        const float x = face.getCentreX();
+        const float bottom = face.getBottom();
+        if (key%12 == 0) {
+            const auto fg = playing ? ink : allowed ? Colour(0xffd0d3db) : Colour(0xff9194a0);
+            text(g,"C"+String(key/12+1),face.getX(),bottom-15,face.getWidth(),14,fg,false);
+        }
+        if (heard && !playing) {
+            // Keep the incoming pitch visible when it differs from the target.
+            g.setColour(white);
+            g.fillRoundedRectangle(x-4,bottom-6,8,2.5f,1.25f);
+        } else if (!allowed && !playing && !values[midi]) {
+            g.setColour(Colour(0xff7b7f89));
+            g.fillRoundedRectangle(x-2.5f,bottom-6,5,1.5f,.75f);
+        }
     }
 
     void drawKeys(Graphics& g) const {
-        text(g,noteName(values[root]),68,607,39,22,white,true,true);
-        text(g,octaveName(octave),815,607,55,21,white,true,true);
-        const int activeNote = juce::roundToInt(target);
-        for (int i = 0; i < 12; ++i) {
-            const int count = enabledRows(i);
-            const bool mixed = !octave && count && count < 6;
-            const bool playing = values[power] && !values[midi] && activeNote && activeNote%12 == i &&
-                                 (!octave || activeNote/12-1 == octave);
-            const float x = 26.f+569.f*i/6.f;
-            g.setColour(playing ? accent : Colour(count && !mixed ? 0xff303749 : 0xff1c1e24));
-            g.fillRoundedRectangle(x,650,533.f/6,57,3);
-            if (mixed && !playing) {
-                g.setColour(Colour(0xff303749));
-                g.fillRoundedRectangle(x,650,533.f/6,28.5f,3);
-            }
-            if (count) {
-                g.setColour(accent);
-                g.fillRect(x+1,650.f,mixed ? 43.4f : 86.8f,3.f);
-            }
-            auto name = noteName(i);
-            if (octave) name += String(octave);
-            text(g,name,x,679,533.f/6,22,playing ? ink : count ? white : Colour(0xff858996));
-        }
+        text(g,noteName(values[root]),68,594,39,21,white,true,true);
         if (values[midi]) {
-            g.setColour(Colour(0xa30e0f12));
-            g.fillRect(16,578,876,58);
-            g.fillRect(1075,578,97,58);
-            g.fillRect(24,648,1136,61);
+            g.setColour(Colour(0x99141519));
+            g.fillRect(16,570,555,48);
+            g.fillRect(1075,570,97,48);
         }
+        if (!g.clipRegionIntersects(keyboardArea.toNearestInt())) return;
+        // Same stacking order as the native controls in view.blood.
+        for (bool sharp : {false,true})
+            for (int i = 0; i < numKeys; ++i)
+                if ((names[i%12][1] != 0) == sharp) drawKey(g,i,sharp);
     }
 
     void drawMenu(Graphics& g) const {
@@ -611,10 +635,9 @@ public:
             const int precision = (i == transpose || i == formant) ? 10 : 1;
             values[i] = juce::roundToInt(c.get(i)*precision);
         }
-        if (values[link] && !previous[link]) octave = 0;
-        constexpr Menu menus[] = {Menu::ranges, Menu::octaves, Menu::modes, Menu::presets, Menu::keys, Menu::scales, Menu::settings};
-        if (handler >= 10 && handler < 17) return show(menus[handler-10]);
-        if (handler >= 20 && handler < 32 && !values[midi]) return editNote(c,handler-20);
+        constexpr Menu menus[] = {Menu::ranges, Menu::settings, Menu::modes, Menu::presets, Menu::keys, Menu::scales};
+        if (handler >= 10 && handler < 16) return show(menus[handler-10]);
+        if (handler >= 20 && handler < 20+numKeys && !values[midi]) return editNote(c,handler-20);
         if (handler != 3) return;
 
         const auto previousCents = cents;
@@ -639,10 +662,11 @@ public:
             for (auto id : {"humanize","freedom","tracking","reference","transpose",
                             "formant","vibrato","tolerance","transition"})
                 if (auto* knob = control(id)) knob->addMouseListener(this,false);
+            for (int i = 0; i < numKeys; ++i) piano[i] = control("note"+String(i));
             syncControls();
         }
         if (values[midi] != previous[midi]) {
-            if (menu == Menu::octaves || menu == Menu::keys || menu == Menu::scales) show(Menu::none);
+            if (menu == Menu::keys || menu == Menu::scales) show(Menu::none);
             syncControls();
         }
         setBounds(c.getLocalBounds());
@@ -650,7 +674,7 @@ public:
         else if (pitchChanged || previousCents != cents) {
             const auto scaleToWindow = juce::AffineTransform::scale(getWidth()/1184.f,getHeight()/730.f);
             repaint(Box(664,174,256,208).transformedBy(scaleToWindow).getSmallestIntegerContainer());
-            if (pitchChanged) repaint(Box(24,648,1136,61).transformedBy(scaleToWindow).getSmallestIntegerContainer());
+            if (pitchChanged) repaint(keyboardArea.transformedBy(scaleToWindow).getSmallestIntegerContainer());
         }
     }
 };

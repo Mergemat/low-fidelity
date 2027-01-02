@@ -50,7 +50,7 @@ fn header(mut v: mud.View) {
     v.bound.push("mode")
     action(mut v, "mode", "Mode", 12u64, 778.0, 5.0, 184.0, 64.0)
 
-    action(mut v, "settings", "Settings", 16u64, 988.0, 10.0, 50.0, 54.0)
+    action(mut v, "settings", "Settings", 11u64, 988.0, 10.0, 50.0, 54.0)
     // The native text-entry and drag regions follow the Settings popover.
     v.knob("tracking", 1060.0, 80.0, 96.0, 34.0)
     v.knob("reference", 1044.0, 186.0, 84.0, 36.0)
@@ -89,32 +89,48 @@ fn voice(mut v: mud.View) {
 }
 
 fn keyboard(mut v: mud.View) {
-    label(mut v, "Key", 26.0, 607.0, 39.0, 19.0)
-    arrow(mut v, 114.0, 607.0)
-    action(mut v, "root", "Key", 14u64, 16.0, 578.0, 117.0, 58.0)
+    label(mut v, "Key", 26.0, 594.0, 39.0)
+    arrow(mut v, 114.0, 594.0)
+    action(mut v, "root", "Key", 14u64, 16.0, 570.0, 117.0, 48.0)
     v.bound.push("root")
-    label(mut v, "Scale", 158.0, 607.0, 54.0, 19.0)
-    choice(mut v, "scale", 216.0, 607.0, 111.0)
-    arrow(mut v, 337.0, 607.0)
-    action(mut v, "scale", "Scale", 15u64, 148.0, 578.0, 205.0, 58.0)
+    label(mut v, "Scale", 158.0, 594.0, 54.0)
+    choice(mut v, "scale", 216.0, 594.0, 111.0, 21.0)
+    arrow(mut v, 337.0, 594.0)
+    action(mut v, "scale", "Scale", 15u64, 148.0, 570.0, 205.0, 48.0)
     v.bound.push("scale")
-    label(mut v, "Octaves", 736.0, 607.0, 74.0, 19.0)
-    arrow(mut v, 874.0, 607.0)
-    action(mut v, "link", "Octaves", 11u64, 723.0, 578.0, 169.0, 58.0)
-    v.bound.push("link")
+    label(mut v, "Link Octaves", 397.0, 594.0, 110.0)
+    v.toggle("link", 386.0, 570.0, 167.0, 48.0, mud.ControlOpts { label: "Link Octaves" })
 
-    label(mut v, "MIDI target", 917.0, 607.0, 99.0, 19.0, "left", 600u64, "#f2f3f5")
-    v.toggle("perform", 906.0, 581.0, 155.0, 52.0, mud.ControlOpts { label: "MIDI target" })
-    v.path("M1 0 L1 6 L7 6 M1 6 A7.5 7.5 0 1 1 1 11", 1088.0, 599.0, 16.0, 16.0, mud.BoxOpts { fill: "#00000000", stroke: "#aaaeb9", stroke_width: 1.8 })
-    label(mut v, "Reset", 1114.0, 607.0, 56.0, 19.0)
-    node(mut v, "{\"type\":\"Button\",\"id\":\"reset\",\"bind\":\"edited\",\"value\":0,\"label\":\"Reset notes\",\"x\":1075,\"y\":581,\"width\":97,\"height\":52}")
+    label(mut v, "MIDI target", 921.0, 594.0, 96.0)
+    v.toggle("perform", 906.0, 570.0, 155.0, 48.0, mud.ControlOpts { label: "MIDI target" })
+    v.path("M1 0 L1 6 L7 6 M1 6 A7.5 7.5 0 1 1 1 11", 1088.0, 586.0, 16.0, 16.0, mud.BoxOpts { fill: "#00000000", stroke: "#aaaeb9", stroke_width: 1.8 })
+    label(mut v, "Reset", 1114.0, 594.0, 56.0)
+    node(mut v, "{\"type\":\"Button\",\"id\":\"reset\",\"bind\":\"edited\",\"value\":0,\"label\":\"Reset notes\",\"x\":1075,\"y\":570,\"width\":97,\"height\":48}")
     v.bound.push("edited")
 
+    // The editor paints these same hit regions. Register accidentals last so
+    // they take priority over both naturals under the top of each black key.
     let notes = ["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"]
-    for i in 0..12u64 {
-        action(mut v, "note$i", notes[i], 20u64 + i, 26.0 + i.to_f64() * 569.0 / 6.0, 650.0, 533.0 / 6.0, 57.0)
+    let naturals = [0u64, 2u64, 4u64, 5u64, 7u64, 9u64, 11u64]
+    let sharps = [1u64, 3u64, 6u64, 8u64, 10u64]
+    let centers = [25.5f64, 55.5, 106.5, 135.0, 163.5]
+    for row in 0..6u64 {
+        let octave = row + 1u64
+        let x = 25.0 + row.to_f64() * 189.0
+        for i in 0..7u64 {
+            let key = naturals[i]
+            let index = row * 12u64 + key
+            let name = notes[key]
+            action(mut v, "note$index", "$name $octave", 20u64 + index, x + i.to_f64() * 27.0, 624.0, 27.0, 88.0)
+        }
+        for i in 0..5u64 {
+            let key = sharps[i]
+            let index = row * 12u64 + key
+            let name = notes[key]
+            action(mut v, "note$index", "$name $octave", 20u64 + index, x + centers[i] - 7.5, 624.0, 15.0, 52.0)
+        }
+        v.bound.push("keys$octave")
     }
-    for i in 1..7u64 { v.bound.push("keys$i") }
 }
 
 pub fn view() -> mud.View {
