@@ -1,0 +1,648 @@
+namespace plugin
+
+// Lookahead high-quality pitch engines for Pitch Please:
+//   - Mode 1 (Low Latency, ~12 ms): centered 12 ms pitch lookahead, 2-pass
+//     symmetric zero-lag period refinement, 24-tap Kaiser-windowed sinc
+//     interpolation, and true stereo centered-age PSOLA.
+//   - Mode 2 (Studio, ~50 ms): 0.375 ms dense 3-pass symmetric Hann-weighted
+//     period solver with +/-3 ms 5-point median octave-spike rejection,
+//     non-causal adaptive zero-phase shift smoothing (9-tap raised-cosine
+//     across note jumps, +/-0.5 ms within notes), symmetric voicing crossfade,
+//     and 24-tap Kaiser-sinc centered stereo PSOLA with C2 quintic crossfade.
+//
+// All buffers are preallocated as Vecs in new() so `PitchPlease` stays small
+// across the FFI boundary and performs zero allocations on the audio thread.
+
+const HQ_RING_LEN: u64 = 16384u64
+const HQ_RING_MASK: u64 = 16383u64
+const HIST_LEN: u64 = 8192u64
+const HIST_MASK: u64 = 8191u64
+const SINC_PHASES: u64 = 128u64
+const SINC_TAPS: u64 = 24u64
+
+// Zeroth-order modified Bessel function I0(x) for Kaiser window generation.
+fn bessel_i0(x: f64) -> f64 {
+    let sum = 1.0
+    let term = 1.0
+    let half_x = 0.5 * x
+    let half_x2 = half_x * half_x
+    for k in 1..20u64 {
+        let kf = k.to_f64()
+        term *= half_x2 / (kf * kf)
+        sum += term
+        if term < 1.0e-15 * sum { break }
+    }
+    sum
+}
+
+pub struct SincTable {
+    // (SINC_PHASES + 1) * SINC_TAPS entries (~24 KB, fits in L1 cache)
+    tbl: Vec<f64>
+}
+
+pub fn SincTable.new() -> SincTable {
+    let rows = SINC_PHASES + 1u64
+    let tbl: Vec<f64> = Vec.filled(rows * SINC_TAPS, 0.0)
+    let beta = 7.5
+    let inv_i0 = 1.0 / bessel_i0(beta)
+    let half_n = 11.5
+    let cutoff = 0.955
+    for p in 0..=SINC_PHASES {
+        let frac = p.to_f64() / SINC_PHASES.to_f64()
+        let sum = 0.0
+        for t in 0..SINC_TAPS {
+            let x = (t.to_i64() - 11i64).to_f64() - frac
+            let s = if std.f64.abs(x) < 1.0e-12 {
+                cutoff
+            } else {
+                let px = mud.PI * x
+                std.f64.sin(px * cutoff) / px
+            }
+            let r = x / (half_n + 0.5)
+            let w = if std.f64.abs(r) < 1.0 {
+                bessel_i0(beta * std.f64.sqrt(1.0 - r * r)) * inv_i0
+            } else {
+                0.0
+            }
+            let v = s * w
+            tbl[p * SINC_TAPS + t] = v
+            sum += v
+        }
+        if std.f64.abs(sum) > 1.0e-12 {
+            let inv_s = 1.0 / sum
+            for t in 0..SINC_TAPS {
+                tbl[p * SINC_TAPS + t] *= inv_s
+            }
+        }
+    }
+    SincTable { tbl }
+}
+
+// Read ring[pos] at continuous sample coordinate `pos` (24-tap Kaiser-sinc, linear phase interp).
+// Uses borrowed slices `[f64]` so zero allocations or copies occur on the audio thread.
+fn read_sinc(tbl: [f64], ring: [f64], pos: f64) -> f64 {
+    let base = std.f64.floor(pos).to_i64()
+    let frac = pos - base.to_f64()
+    let pf_all = frac * SINC_PHASES.to_f64()
+    let p0 = std.f64.floor(pf_all).to_u64()
+    let p0c = if p0 >= SINC_PHASES { SINC_PHASES - 1u64 } else { p0 }
+    let alpha = pf_all - p0c.to_f64()
+    let row0 = p0c * SINC_TAPS
+    let row1 = (p0c + 1u64) * SINC_TAPS
+    let acc = 0.0
+    for t in 0..SINC_TAPS {
+        let w0 = tbl[row0 + t]
+        let w = w0 + alpha * (tbl[row1 + t] - w0)
+        let idx = (base + t.to_i64() - 11i64).to_u64() & HQ_RING_MASK
+        acc += w * ring[idx]
+    }
+    acc
+}
+
+fn read_lin(ring: [f64], pos: f64) -> f64 {
+    let b = std.f64.floor(pos).to_i64()
+    let f = pos - b.to_f64()
+    let v0 = ring[b.to_u64() & HQ_RING_MASK]
+    let v1 = ring[(b + 1i64).to_u64() & HQ_RING_MASK]
+    v0 + f * (v1 - v0)
+}
+
+fn read_cubic(ring: [f64], pos: f64) -> f64 {
+    let b = std.f64.floor(pos).to_i64()
+    let t = pos - b.to_f64()
+    let ym1 = ring[(b - 1i64).to_u64() & HQ_RING_MASK]
+    let y0  = ring[b.to_u64() & HQ_RING_MASK]
+    let y1  = ring[(b + 1i64).to_u64() & HQ_RING_MASK]
+    let y2  = ring[(b + 2i64).to_u64() & HQ_RING_MASK]
+    let c0 = y0
+    let c1 = 0.5 * (y1 - ym1)
+    let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2
+    let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1)
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+// Symmetric Hann-weighted multi-pass Gauss-Newton period refiner centered at `center_n`.
+// Compares y(center_n + i + T/2) against y(center_n + i - T/2) — exact 0.0 ms group delay.
+// Returns (refined_period, symmetric_correlation).
+pub fn refine_symmetric(ring_lp: [f64], center_n: f64, period_init: f64, sr: f64, max_half_span: f64) -> (f64, f64) {
+    let period = period_init
+    let half_w = std.f64.min(max_half_span, std.f64.max(period * 0.75, sr * 0.0025))
+    let step = std.f64.max(1.0, std.f64.floor(half_w / 32.0))
+    let n_half = std.f64.floor(half_w / step).to_i64()
+    if n_half < 4i64 { return (period, 0.0) }
+
+    let passes = if max_half_span > sr * 0.007 { 3u64 } else { 2u64 }
+    for _ in 0..passes {
+        let half_t = 0.5 * period
+        let num = 0.0
+        let den = 0.0
+        for ki in -n_half..=n_half {
+            let off = ki.to_f64() * step
+            let w = 0.5 * (1.0 + std.f64.cos(mud.PI * off / (half_w + step)))
+            let p_hi = center_n + off + half_t
+            let p_lo = center_n + off - half_t
+            let y_hi = read_cubic(ring_lp, p_hi)
+            let y_lo = read_cubic(ring_lp, p_lo)
+            let g_hi = 0.5 * (read_lin(ring_lp, p_hi + 1.0) - read_lin(ring_lp, p_hi - 1.0))
+            let g_lo = 0.5 * (read_lin(ring_lp, p_lo + 1.0) - read_lin(ring_lp, p_lo - 1.0))
+            let g = 0.5 * (g_hi + g_lo)
+            let diff = y_hi - y_lo
+            num += w * diff * g
+            den += w * g * g
+        }
+        if den > 1.0e-12 {
+            let dt = mud.clamp(-num / den, -period * 0.035, period * 0.035)
+            period = mud.clamp(period + dt, sr / 1500.0, sr / 65.0)
+        }
+    }
+
+    let half_t = 0.5 * period
+    let xy = 0.0
+    let ee = 0.0
+    for ki in -n_half..=n_half {
+        let off = ki.to_f64() * step
+        let w = 0.5 * (1.0 + std.f64.cos(mud.PI * off / (half_w + step)))
+        let y_hi = read_cubic(ring_lp, center_n + off + half_t)
+        let y_lo = read_cubic(ring_lp, center_n + off - half_t)
+        xy += w * y_hi * y_lo
+        ee += w * (y_hi * y_hi + y_lo * y_lo)
+    }
+    let corr = if ee > 1.0e-12 { mud.clamp(2.0 * xy / ee, 0.0, 1.0) } else { 0.0 }
+    (period, corr)
+}
+
+fn median_small(vals: [f64; 9], count: u64) -> f64 {
+    if count == 0u64 { return 0.0 }
+    let a: [f64; 9] = vals
+    for i in 1..count {
+        let key = a[i]
+        let j = i.to_i64() - 1i64
+        while j >= 0i64 && a[j.to_u64()] > key {
+            a[(j + 1i64).to_u64()] = a[j.to_u64()]
+            j -= 1i64
+        }
+        a[(j + 1i64).to_u64()] = key
+    }
+    a[count / 2u64]
+}
+
+pub struct HqEngine {
+    sinc: SincTable
+    ring_l: Vec<f64>
+    ring_r: Vec<f64>
+    ring_lp: Vec<f64>
+    hist_hz: Vec<f64>
+    hist_conf: Vec<f64>
+    hist_out_hz: Vec<f64>
+    hist_out_cert: Vec<f64>
+    hist_shift: Vec<f64>
+    hist_voiced: Vec<f64>
+
+    pub sample_idx: i64
+    pub d_low: i64
+    pub d_studio: i64
+    pub d_sched: i64
+    hop_samples: i64
+    since_refine: i64
+
+    c_lp: f64
+    lp_a: f64
+    lp_b: f64
+    lp_c: f64
+
+    cur_hz: f64
+    cur_conf: f64
+
+    // Low Latency centered stereo PSOLA state
+    low_phase: f64
+    low_left_age: f64
+    low_right_age: f64
+    low_slip: f64
+    low_tone_slip: f64
+    low_wet: f64
+    low_lock: f64
+    low_c_mix: f64
+    low_dry_p: f64
+    low_wet_p: f64
+    low_c_rms: f64
+
+    // Studio centered stereo PSOLA state (C2 quintic crossfade + zero-phase lookahead)
+    syn_phase: f64
+    stu_left_age: f64
+    stu_right_age: f64
+    stu_slip: f64
+    stu_tone_slip: f64
+    studio_wet: f64
+    studio_c_wet: f64
+    studio_dry_p: f64
+    studio_wet_p: f64
+    pub last_mode: i64
+}
+
+pub fn HqEngine.new() -> HqEngine {
+    HqEngine {
+        sinc: SincTable.new(),
+        ring_l: Vec.filled(HQ_RING_LEN, 0.0),
+        ring_r: Vec.filled(HQ_RING_LEN, 0.0),
+        ring_lp: Vec.filled(HQ_RING_LEN, 0.0),
+        hist_hz: Vec.filled(HIST_LEN, 0.0),
+        hist_conf: Vec.filled(HIST_LEN, 0.0),
+        hist_out_hz: Vec.filled(HIST_LEN, 0.0),
+        hist_out_cert: Vec.filled(HIST_LEN, 0.0),
+        hist_shift: Vec.filled(HIST_LEN, 0.0),
+        hist_voiced: Vec.filled(HIST_LEN, 0.0),
+        sample_idx: 0i64,
+        d_low: 576i64,
+        d_studio: 2400i64,
+        d_sched: 1200i64,
+        hop_samples: 32i64,
+        since_refine: 0i64,
+        c_lp: 0.2,
+        lp_a: 0.0, lp_b: 0.0, lp_c: 0.0,
+        cur_hz: 0.0,
+        cur_conf: 0.0,
+        low_phase: 0.0,
+        low_left_age: 0.0,
+        low_right_age: 0.0,
+        low_slip: 0.0,
+        low_tone_slip: 0.0,
+        low_wet: 0.0,
+        low_lock: 0.0,
+        low_c_mix: 0.015,
+        low_dry_p: 0.0,
+        low_wet_p: 0.0,
+        low_c_rms: 0.002,
+        syn_phase: 0.0,
+        stu_left_age: 0.0,
+        stu_right_age: 0.0,
+        stu_slip: 0.0,
+        stu_tone_slip: 0.0,
+        studio_wet: 0.0,
+        studio_c_wet: 0.005,
+        studio_dry_p: 0.0,
+        studio_wet_p: 0.0,
+        last_mode: 0i64,
+    }
+}
+
+pub fn HqEngine.prepare(mut h: HqEngine, sr: f64) {
+    let safe_sr = if sr > 0.0 { sr } else { 48000.0 }
+    let d_low_raw = std.f64.round(safe_sr * 0.012).to_i64()
+    let d_stu_raw = std.f64.round(safe_sr * 0.050).to_i64()
+    h.d_low = if d_low_raw < 64i64 { 64i64 } else if d_low_raw > 2048i64 { 2048i64 } else { d_low_raw }
+    h.d_studio = if d_stu_raw < 256i64 { 256i64 } else if d_stu_raw > 5000i64 { 5000i64 } else { d_stu_raw }
+    h.d_sched = h.d_studio / 2i64
+    let hop = std.f64.round(safe_sr * 0.00075).to_i64()
+    h.hop_samples = if hop < 8i64 { 8i64 } else { hop }
+    h.c_lp = 1.0 - std.f64.exp(-mud.TAU * 1500.0 / safe_sr)
+    h.low_c_mix = 1.0 - std.f64.exp(-1.0 / (safe_sr * 0.0018))
+    h.low_c_rms = 1.0 - std.f64.exp(-1.0 / (safe_sr * 0.015))
+    h.studio_c_wet = 1.0 - std.f64.exp(-1.0 / (safe_sr * 0.0025))
+    h.reset()
+}
+
+pub fn HqEngine.reset(mut h: HqEngine) {
+    for i in 0..HQ_RING_LEN {
+        h.ring_l[i] = 0.0
+        h.ring_r[i] = 0.0
+        h.ring_lp[i] = 0.0
+    }
+    for i in 0..HIST_LEN {
+        h.hist_hz[i] = 0.0
+        h.hist_conf[i] = 0.0
+        h.hist_out_hz[i] = 0.0
+        h.hist_out_cert[i] = 0.0
+        h.hist_shift[i] = 0.0
+        h.hist_voiced[i] = 0.0
+    }
+    h.sample_idx = 0i64
+    h.since_refine = 0i64
+    h.lp_a = 0.0; h.lp_b = 0.0; h.lp_c = 0.0
+    h.cur_hz = 0.0; h.cur_conf = 0.0
+    h.low_phase = 0.0; h.low_left_age = 0.0; h.low_right_age = 0.0
+    h.low_slip = 0.0; h.low_tone_slip = 0.0
+    h.low_wet = 0.0; h.low_lock = 0.0
+    h.low_dry_p = 0.0; h.low_wet_p = 0.0
+    h.syn_phase = 0.0; h.stu_left_age = 0.0; h.stu_right_age = 0.0
+    h.stu_slip = 0.0; h.stu_tone_slip = 0.0
+    h.studio_wet = 0.0; h.studio_dry_p = 0.0; h.studio_wet_p = 0.0
+    h.last_mode = 0i64
+}
+
+pub fn HqEngine.latency_for(mut h: HqEngine, mode: i64) -> u64 {
+    if mode == 2i64 { h.d_studio.to_u64() }
+    else if mode == 1i64 { h.d_low.to_u64() }
+    else { 0u64 }
+}
+
+pub fn HqEngine.push_input(mut h: HqEngine, l: f64, r: f64, tr_hz: f64, tr_conf: f64) {
+    let idx = h.sample_idx.to_u64() & HQ_RING_MASK
+    h.ring_l[idx] = l
+    h.ring_r[idx] = r
+    let mono = 0.5 * (l + r)
+    h.lp_a = mud.lerp(h.lp_a, mono, h.c_lp)
+    h.lp_b = mud.lerp(h.lp_b, h.lp_a, h.c_lp)
+    h.lp_c = mud.lerp(h.lp_c, h.lp_b, h.c_lp)
+    h.ring_lp[idx] = h.lp_c
+
+    let hi = h.sample_idx.to_u64() & HIST_MASK
+    h.hist_hz[hi] = tr_hz
+    h.hist_conf[hi] = tr_conf
+}
+
+// Centered zero-lag pitch analysis at `center_n` (for Low Latency or Studio).
+pub fn HqEngine.analyze_at(mut h: HqEngine, center_n: i64, sr: f64, lo: f64, hi: f64, studio: bool) -> (f64, f64) {
+    h.since_refine += 1i64
+    let eff_hop = if studio { h.hop_samples / 2i64 } else { h.hop_samples }
+    let eff_hop_c = if eff_hop < 4i64 { 4i64 } else { eff_hop }
+    if h.since_refine < eff_hop_c && h.cur_hz > 0.0 {
+        return (h.cur_hz, h.cur_conf)
+    }
+    h.since_refine = 0i64
+
+    // PitchTracker at sample `k` averages [k - 12ms .. k], centered near k - 7.5ms.
+    let lag_comp = std.f64.round(sr * 0.0075).to_i64()
+    let max_k = h.sample_idx
+    let center_k = center_n + lag_comp
+    if center_k > max_k { center_k = max_k }
+
+    let vals: [f64; 9] = [0.0; 9]
+    let cnt = 0u64
+    let conf_sum: f64 = 0.0
+    let conf_cnt: f64 = 0.0
+
+    if studio {
+        // 5-point median spanning +/-3 ms around center_k
+        let step_k = std.f64.round(sr * 0.0015).to_i64()
+        for off_i in -2i64..=2i64 {
+            let k = center_k + off_i * step_k
+            if k < 0i64 || k > max_k { continue }
+            let idx = k.to_u64() & HIST_MASK
+            let hz = h.hist_hz[idx]
+            let cf = h.hist_conf[idx]
+            if cf > 0.60 && hz >= lo * 0.95 && hz <= hi * 1.05 {
+                vals[cnt] = hz
+                cnt += 1u64
+                conf_sum += cf
+                conf_cnt += 1.0
+            }
+        }
+    } else {
+        // 3-point median spanning +/-2 ms around center_k
+        let step_k = std.f64.round(sr * 0.002).to_i64()
+        for off_i in -1i64..=1i64 {
+            let k = center_k + off_i * step_k
+            if k < 0i64 || k > max_k { continue }
+            let idx = k.to_u64() & HIST_MASK
+            let hz = h.hist_hz[idx]
+            let cf = h.hist_conf[idx]
+            if cf > 0.60 && hz >= lo * 0.95 && hz <= hi * 1.05 {
+                vals[cnt] = hz
+                cnt += 1u64
+                conf_sum += cf
+                conf_cnt += 1.0
+            }
+        }
+    }
+
+    if cnt == 0u64 {
+        h.cur_hz = 0.0
+        h.cur_conf = 0.0
+        return (0.0, 0.0)
+    }
+
+    let coarse_hz = median_small(vals, cnt)
+    let coarse_conf = conf_sum / conf_cnt
+    let coarse_per = sr / coarse_hz
+
+    let avail_ahead = (h.sample_idx - center_n).to_f64() - 4.0
+    let avail_behind = center_n.to_f64() - 4.0
+    let avail = std.f64.min(avail_ahead, avail_behind) - 0.5 * coarse_per
+    let ref_per = coarse_per
+    let sym_corr = coarse_conf
+    if avail > sr * 0.002 {
+        let max_span = if studio { std.f64.min(avail, sr * 0.010) } else { std.f64.min(avail, sr * 0.0055) }
+        let res = refine_symmetric(h.ring_lp, center_n.to_f64(), coarse_per, sr, max_span)
+        ref_per = res.0
+        sym_corr = res.1
+    }
+
+    let ref_hz = mud.clamp(sr / ref_per, lo, std.f64.max(lo, hi))
+    let conf = if studio {
+        0.55 * coarse_conf + 0.45 * sym_corr
+    } else {
+        0.50 * coarse_conf + 0.50 * sym_corr
+    }
+    h.cur_hz = ref_hz
+    h.cur_conf = conf
+    (ref_hz, conf)
+}
+
+// Mode 1 (Low Latency, ~12 ms): Centered-age 24-tap Kaiser-sinc stereo PSOLA.
+pub fn HqEngine.process_low(
+    mut h: HqEngine,
+    sr: f64,
+    hz: f64,
+    certainty: f64,
+    voiced: bool,
+    enabled: bool,
+    correction: f64,
+    transpose: f64,
+    formant: f64,
+    snap: f64,
+    power: f64,
+) -> (f64, f64) {
+    let n_out = h.sample_idx - h.d_low
+    if n_out < 0i64 { return (0.0, 0.0) }
+    let dry_l = h.ring_l[n_out.to_u64() & HQ_RING_MASK]
+    let dry_r = h.ring_r[n_out.to_u64() & HQ_RING_MASK]
+
+    let cycle = sr / std.f64.max(hz, 65.0)
+    let ratio = ratio_for(mud.clamp(correction + transpose, -12.0, 12.0))
+    let local_shift = mud.clamp((1.5 - std.f64.abs(correction + transpose)) / 0.75, 0.0, 1.0)
+    let color_rate = ratio_for(formant) + (ratio - 1.0) * local_shift
+    let drift = 1.0 - color_rate
+
+    h.low_lock = mud.lerp(h.low_lock, if voiced && enabled { 1.0 } else { 0.0 }, h.low_c_mix)
+    h.low_wet = mud.lerp(h.low_wet, h.low_lock, h.low_c_mix)
+    let clear = h.low_wet < 0.001
+
+    let next = h.low_phase + ratio / cycle
+    let wrap = next >= 1.0
+    let remaining = if wrap { (next - 1.0) * cycle / ratio * (1.0 - ratio) } else { 0.0 }
+    let delta = h.low_slip + (1.0 - ratio) - remaining
+    let max_ahead = (h.d_low - 16i64).to_f64()
+    let center_shift = std.f64.min(0.5 * cycle, max_ahead * 0.65)
+    let raw_age = h.low_right_age + delta - h.low_tone_slip + center_shift
+    let aligned = raw_age - std.f64.floor(raw_age / cycle) * cycle - center_shift
+
+    h.low_phase = if clear { 0.0 } else { next - std.f64.floor(next) }
+    h.low_slip = if clear { 0.0 } else if wrap { remaining } else { delta }
+    h.low_tone_slip = if clear { 0.0 } else if wrap { drift } else { h.low_tone_slip + drift }
+    let next_l_age = if clear { 0.0 } else { (if wrap { h.low_right_age } else { h.low_left_age }) + drift }
+    let next_r_age = if clear { 0.0 } else { (if wrap { aligned } else { h.low_right_age }) + drift }
+    h.low_left_age = mud.clamp(next_l_age, -max_ahead, sr * 0.05)
+    h.low_right_age = mud.clamp(next_r_age, -max_ahead, sr * 0.05)
+
+    let active = std.f64.min(1.0, snap + std.f64.abs(transpose) * 100.0 + std.f64.abs(formant) * 100.0)
+    if power == 0.0 || h.low_wet < 1.0e-5 || active <= 0.0 {
+        return (dry_l, dry_r)
+    }
+
+    let pos_a = n_out.to_f64() - h.low_left_age
+    let pos_b = n_out.to_f64() - h.low_right_age
+    let al = read_sinc(h.sinc.tbl, h.ring_l, pos_a)
+    let bl = read_sinc(h.sinc.tbl, h.ring_l, pos_b)
+    let ar = read_sinc(h.sinc.tbl, h.ring_r, pos_a)
+    let br = read_sinc(h.sinc.tbl, h.ring_r, pos_b)
+    let xfade = h.low_phase * h.low_phase * (3.0 - 2.0 * h.low_phase)
+    let wl = mud.lerp(al, bl, xfade)
+    let wr = mud.lerp(ar, br, xfade)
+
+    let dm = 0.5 * (dry_l + dry_r)
+    let wm = 0.5 * (wl + wr)
+    h.low_dry_p = mud.lerp(h.low_dry_p, dm * dm, h.low_c_rms)
+    h.low_wet_p = mud.lerp(h.low_wet_p, wm * wm, h.low_c_rms)
+    let rms_gain = if h.low_wet_p > 1.0e-8 { mud.clamp(std.f64.sqrt(h.low_dry_p / h.low_wet_p), 1.0, 1.45) } else { 1.0 }
+    let rms_blend = h.low_wet * (1.0 - mud.clamp((certainty - 0.92) * 12.0, 0.0, 1.0))
+    let g = mud.lerp(1.0, rms_gain, rms_blend)
+
+    let mix = h.low_wet * active
+    (mud.lerp(dry_l, wl * g, mix), mud.lerp(dry_r, wr * g, mix))
+}
+
+// Mode 2 (Studio, ~50 ms): Non-causal zero-phase contour, adaptive 9-tap raised-cosine
+// jump smoothing (0.0 ms lag on note switches and continuous pitch), symmetric voicing gate,
+// and 24-tap Kaiser-sinc centered stereo PSOLA with C2 quintic crossfade.
+pub fn HqEngine.process_studio(
+    mut h: HqEngine,
+    sr: f64,
+    hz: f64,
+    certainty: f64,
+    voiced: bool,
+    enabled: bool,
+    correction: f64,
+    transpose: f64,
+    formant: f64,
+    snap: f64,
+    power: f64,
+) -> (f64, f64) {
+    let n_sched = h.sample_idx - h.d_sched
+    if n_sched >= 0i64 {
+        let hi_idx = n_sched.to_u64() & HIST_MASK
+        h.hist_shift[hi_idx] = if voiced && enabled { correction + transpose } else { 0.0 }
+        h.hist_voiced[hi_idx] = if voiced && enabled { 1.0 } else { 0.0 }
+        h.hist_out_hz[hi_idx] = hz
+        h.hist_out_cert[hi_idx] = certainty
+    }
+
+    let n_out = h.sample_idx - h.d_studio
+    if n_out < 0i64 { return (0.0, 0.0) }
+    let dry_l = h.ring_l[n_out.to_u64() & HQ_RING_MASK]
+    let dry_r = h.ring_r[n_out.to_u64() & HQ_RING_MASK]
+
+    let hz_out = h.hist_out_hz[n_out.to_u64() & HIST_MASK]
+    let cert_out = h.hist_out_cert[n_out.to_u64() & HIST_MASK]
+
+    // Symmetric zero-phase voicing gate across +/-2.5 ms around n_out.
+    let d_v = std.f64.round(sr * 0.0025).to_i64()
+    let v_m2 = h.hist_voiced[(n_out - d_v).to_u64() & HIST_MASK]
+    let v_m1 = h.hist_voiced[(n_out - d_v / 2i64).to_u64() & HIST_MASK]
+    let v_0  = h.hist_voiced[n_out.to_u64() & HIST_MASK]
+    let v_p1 = h.hist_voiced[(n_out + d_v / 2i64).to_u64() & HIST_MASK]
+    let v_p2 = h.hist_voiced[(n_out + d_v).to_u64() & HIST_MASK]
+    let v_sym = 0.10 * (v_m2 + v_p2) + 0.25 * (v_m1 + v_p1) + 0.30 * v_0
+    h.studio_wet = if v_sym <= 0.0 && h.studio_wet < 1.0e-5 { 0.0 } else { mud.lerp(h.studio_wet, v_sym, h.studio_c_wet) }
+
+    // Adaptive zero-phase shift smoothing centered at n_out:
+    // 9-tap raised-cosine across +/-2.5 ms on note jumps, +/-0.5 ms within notes.
+    let d_q = std.f64.max(1.0, std.f64.round(sr * 0.000625)).to_i64()
+    let s_m4 = h.hist_shift[(n_out - 4i64 * d_q).to_u64() & HIST_MASK]
+    let s_p4 = h.hist_shift[(n_out + 4i64 * d_q).to_u64() & HIST_MASK]
+    let s_m2 = h.hist_shift[(n_out - 2i64 * d_q).to_u64() & HIST_MASK]
+    let s_p2 = h.hist_shift[(n_out + 2i64 * d_q).to_u64() & HIST_MASK]
+    let s_0  = h.hist_shift[n_out.to_u64() & HIST_MASK]
+
+    let jump_span = std.f64.max(std.f64.abs(s_p4 - s_m4), std.f64.abs(s_p2 - s_m2))
+    let is_jump = v_m2 > 0.5 && v_p2 > 0.5 && jump_span > 0.50
+
+    let smooth_shift = if is_jump {
+        let acc = 0.0
+        let wsum = 0.0
+        for ki in -4i64..=4i64 {
+            let idx = (n_out + ki * d_q).to_u64() & HIST_MASK
+            let hv = h.hist_voiced[idx]
+            if hv > 0.0 {
+                let hw = 0.5 * (1.0 + std.f64.cos(mud.PI * ki.to_f64() / 5.0)) * hv
+                acc += hw * h.hist_shift[idx]
+                wsum += hw
+            }
+        }
+        if wsum > 0.0 { acc / wsum } else { s_0 }
+    } else {
+        let d_t = std.f64.round(sr * 0.0005).to_i64()
+        let vt_m = h.hist_voiced[(n_out - d_t).to_u64() & HIST_MASK]
+        let vt_p = h.hist_voiced[(n_out + d_t).to_u64() & HIST_MASK]
+        let wm = 0.25 * vt_m
+        let w0 = 0.50 * v_0
+        let wp = 0.25 * vt_p
+        let ws = wm + w0 + wp
+        if ws > 0.0 {
+            let st_m = h.hist_shift[(n_out - d_t).to_u64() & HIST_MASK]
+            let st_p = h.hist_shift[(n_out + d_t).to_u64() & HIST_MASK]
+            (wm * st_m + w0 * s_0 + wp * st_p) / ws
+        } else { s_0 }
+    }
+
+    let cycle = sr / std.f64.max(hz_out, 65.0)
+    let ratio = ratio_for(mud.clamp(smooth_shift, -12.0, 12.0))
+    let local_shift = mud.clamp((1.5 - std.f64.abs(smooth_shift)) / 0.75, 0.0, 1.0)
+    let color_rate = ratio_for(formant) + (ratio - 1.0) * local_shift
+    let drift = 1.0 - color_rate
+    let clear = h.studio_wet < 0.001
+
+    let next = h.syn_phase + ratio / cycle
+    let wrap = next >= 1.0
+    let remaining = if wrap { (next - 1.0) * cycle / ratio * (1.0 - ratio) } else { 0.0 }
+    let delta = h.stu_slip + (1.0 - ratio) - remaining
+    let max_ahead = (h.d_studio - 24i64).to_f64()
+    let center_shift = 0.5 * cycle
+    let raw_age = h.stu_right_age + delta - h.stu_tone_slip + center_shift
+    let aligned = raw_age - std.f64.floor(raw_age / cycle) * cycle - center_shift
+
+    h.syn_phase = if clear { 0.0 } else { next - std.f64.floor(next) }
+    h.stu_slip = if clear { 0.0 } else if wrap { remaining } else { delta }
+    h.stu_tone_slip = if clear { 0.0 } else if wrap { drift } else { h.stu_tone_slip + drift }
+    let next_l_age = if clear { 0.0 } else { (if wrap { h.stu_right_age } else { h.stu_left_age }) + drift }
+    let next_r_age = if clear { 0.0 } else { (if wrap { aligned } else { h.stu_right_age }) + drift }
+    h.stu_left_age = mud.clamp(next_l_age, -max_ahead, sr * 0.05)
+    h.stu_right_age = mud.clamp(next_r_age, -max_ahead, sr * 0.05)
+
+    let active = std.f64.min(1.0, snap + std.f64.abs(transpose) * 100.0 + std.f64.abs(formant) * 100.0)
+    if power == 0.0 || h.studio_wet < 1.0e-5 || active <= 0.0 {
+        return (dry_l, dry_r)
+    }
+
+    let pos_a = n_out.to_f64() - h.stu_left_age
+    let pos_b = n_out.to_f64() - h.stu_right_age
+    let al = read_sinc(h.sinc.tbl, h.ring_l, pos_a)
+    let bl = read_sinc(h.sinc.tbl, h.ring_l, pos_b)
+    let ar = read_sinc(h.sinc.tbl, h.ring_r, pos_a)
+    let br = read_sinc(h.sinc.tbl, h.ring_r, pos_b)
+    // C2 quintic smoothstep (6x^5 - 15x^4 + 10x^3)
+    let ph = h.syn_phase
+    let xfade = ph * ph * ph * (ph * (6.0 * ph - 15.0) + 10.0)
+    let wl = mud.lerp(al, bl, xfade)
+    let wr = mud.lerp(ar, br, xfade)
+
+    let dm = 0.5 * (dry_l + dry_r)
+    let wm = 0.5 * (wl + wr)
+    h.studio_dry_p = mud.lerp(h.studio_dry_p, dm * dm, h.low_c_rms)
+    h.studio_wet_p = mud.lerp(h.studio_wet_p, wm * wm, h.low_c_rms)
+    let rms_gain = if h.studio_wet_p > 1.0e-8 { mud.clamp(std.f64.sqrt(h.studio_dry_p / h.studio_wet_p), 1.0, 1.45) } else { 1.0 }
+    let rms_blend = h.studio_wet * (1.0 - mud.clamp((cert_out - 0.92) * 12.0, 0.0, 1.0))
+    let g = mud.lerp(1.0, rms_gain, rms_blend)
+
+    let mix = h.studio_wet * active
+    (mud.lerp(dry_l, wl * g, mix), mud.lerp(dry_r, wr * g, mix))
+}

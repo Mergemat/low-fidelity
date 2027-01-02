@@ -6,7 +6,7 @@ const LOG2_DIV_12: f64 = 0.05776226504666211
 
 // 8-point Lagrange fractional delay when >= 4 samples of causal history are available,
 // falling back to 4-point Lagrange for ages < 4 samples (zero lookahead/latency).
-fn read_lagrange(dl: mud.DelayLine, curv: mud.DelayLine, age: f64, recent_slope: f64) -> f64 {
+fn read_lagrange(mut dl: mud.DelayLine, mut curv: mud.DelayLine, age: f64, recent_slope: f64) -> f64 {
     if age >= 4.0 {
         let base = std.f64.floor(age)
         let t = age - base
@@ -76,6 +76,7 @@ struct PresetSpec {
     power: f32 = 1.0f32
     tolerance: f32 = 0.0f32
     transition: f32 = 0.0f32
+    mode: f32 = 0.0f32
 }
 
 fn preset_values(s: PresetSpec) -> Vec<f32> {
@@ -83,6 +84,7 @@ fn preset_values(s: PresetSpec) -> Vec<f32> {
         s.snap, s.glide, s.root, s.scale, s.range, s.tracking, s.humanize, s.reference,
         s.link, s.edited, s.keys1, s.keys2, s.keys3, s.keys4, s.keys5, s.keys6,
         s.freedom, s.vibrato, s.transpose, s.formant, s.perform, s.power, s.tolerance, s.transition,
+        s.mode,
     ]
 }
 
@@ -90,6 +92,7 @@ pub struct PitchPlease {
     sample_rate: f64
     tracker: PitchTracker
     midi_voice: MonoVoice
+    hq: HqEngine
     cached_target_note: f64
     source: mud.DelayLine
     curvature: mud.DelayLine
@@ -197,6 +200,7 @@ impl mud.Plugin for PitchPlease {
             version: "0.1.3",
             kind: .Effect,
             midi_in: true,
+            max_latency_ms: 50.0,
             tail_seconds: 0.064,
             observations: [
                 "certainty",
@@ -242,6 +246,11 @@ impl mud.Plugin for PitchPlease {
                 mud.Param.choice("power", "On", on_off, mud.ParamOpts { label: "Correction" }),
                 mud.Param.float("tolerance", 0.0, 0.0, 40.0, mud.ParamOpts { label: "Note tolerance (cents)", smooth_ms: 10.0f32 }),
                 mud.Param.ms("transition", 0.0, 0.0, 160.0, mud.ParamOpts { label: "Note transition", smooth_ms: 10.0f32 }),
+                mud.Param.choice("mode", "Live", [
+                    mud.choice("Live", 0.0f32),
+                    mud.choice("Low Latency", 1.0f32),
+                    mud.choice("Studio", 2.0f32),
+                ], mud.ParamOpts { label: "Mode" }),
             ],
             presets: [
                 mud.Preset { name: "Close lead", values: preset_values(PresetSpec { glide: 32.0f32, humanize: 51.0f32, vibrato: 80.0f32, freedom: 42.0f32, tracking: 53.0f32 }) },
@@ -261,6 +270,7 @@ impl mud.Plugin for PitchPlease {
             sample_rate: 48000.0,
             tracker: PitchTracker.new(),
             midi_voice: MonoVoice.new(),
+            hq: HqEngine.new(),
             cached_target_note: 0.0,
             source: mud.DelayLine.new(64.0),
             curvature: mud.DelayLine.new(64.0),
@@ -319,6 +329,7 @@ impl mud.Plugin for PitchPlease {
         p.curvature.prepare(sr)
         p.contour.prepare(sr)
         p.tracker.reset(sr)
+        p.hq.prepare(sr)
     }
 
     fn reset(mut p: PitchPlease) {
@@ -327,6 +338,7 @@ impl mud.Plugin for PitchPlease {
         p.contour.reset()
         p.tracker.reset(p.sample_rate)
         p.midi_voice.reset()
+        p.hq.reset()
         p.cached_target_note = 0.0
         p.lp1 = 0.0; p.lp2 = 0.0; p.lp3 = 0.0
         p.corr = 0.0; p.strength = 0.0; p.detector_bass = 0.0
@@ -378,6 +390,14 @@ impl mud.Plugin for PitchPlease {
         let power = ctx.param(21)
         let tolerance = ctx.param(22)
         let transition = ctx.param(23) * 0.001
+        let mode_f = ctx.param(24)
+        let mode = if mode_f >= 1.5 { 2i64 } else if mode_f >= 0.5 { 1i64 } else { 0i64 }
+        if mode != p.hq.last_mode {
+            p.hq.reset()
+            p.hq.last_mode = mode
+        }
+        let lat_smp = if mode == 2i64 { p.hq.d_studio.to_u64() } else if mode == 1i64 { p.hq.d_low.to_u64() } else { 0u64 }
+        ctx.set_latency(lat_smp)
 
         // Both channels follow one pitch contour. Unvoiced material stays dry.
         let mono = (l + r) * 0.5
@@ -417,8 +437,22 @@ impl mud.Plugin for PitchPlease {
 
         // Reduce the influence of low rumble on the correlation search.
         p.detector_bass = mud.lerp(p.detector_bass, clean, p.c_detector_bass)
-        let estimate = p.tracker.push(clean - p.detector_bass, floor_hz, ceil_hz)
-        let certainty = p.tracker.confidence
+        let raw_estimate = p.tracker.push(clean - p.detector_bass, floor_hz, ceil_hz)
+        let raw_certainty = p.tracker.confidence
+
+        let estimate = raw_estimate
+        let certainty = raw_certainty
+        if mode > 0i64 {
+            p.hq.push_input(l, r, raw_estimate, raw_certainty)
+            let center_n = if mode == 2i64 { p.hq.sample_idx - p.hq.d_sched } else { p.hq.sample_idx - p.hq.d_low }
+            let hq_est: (f64, f64) = if center_n >= 0i64 {
+                p.hq.analyze_at(center_n, sr, floor_hz, ceil_hz, mode == 2i64)
+            } else {
+                (0.0, 0.0)
+            }
+            estimate = hq_est.0
+            certainty = hq_est.1
+        }
         ctx.tap(0u64, certainty, certainty)
         // Only treat high-frequency residual error as unvoiced breath/fricatives
         // when pitch periodicity actually drops. Bright periodic vowels must keep
@@ -429,7 +463,8 @@ impl mud.Plugin for PitchPlease {
         p.air = mud.lerp(p.air, p.hiss, p.c_airflow)
         p.breath = mud.lerp(p.breath, p.air, p.c_airflow)
 
-        // Refine the tracker's period on the latest few milliseconds.
+        // Refine the tracker's period on the latest few milliseconds (Live mode).
+        // Low Latency and Studio already use symmetric zero-lag refinement in HqEngine.
         let coarse = std.f64.max(estimate, 65.0)
         let period = sr / coarse
         p.lp1 = mud.lerp(p.lp1, clean, p.c_lp_pole)
@@ -443,7 +478,9 @@ impl mud.Plugin for PitchPlease {
         let energy = gradient_lag * gradient_lag
         p.corr = mud.lerp(p.corr, delta_lag, p.c_bandwidth)
         p.strength = mud.lerp(p.strength, energy, p.c_bandwidth)
-        let refine = mud.clamp((0.035 - glide) / 0.025, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 8.0, 0.0, 1.0)
+        let refine = if mode == 0i64 {
+            mud.clamp((0.035 - glide) / 0.025, 0.0, 1.0) * mud.clamp((certainty - 0.82) * 8.0, 0.0, 1.0)
+        } else { 0.0 }
         let fine = mud.clamp(-p.corr / (p.strength + 1.0e-10) / period * 17.312, -0.55, 0.55) * refine
         let hz = coarse * ratio_for(fine)
         p.contour.push(p.lp3)
@@ -597,7 +634,7 @@ impl mud.Plugin for PitchPlease {
         let crossing = shallow && !plateau && !stable && std.f64.abs(p.key - nearest) <= 2.0
         let in_motion = near_arc || std.f64.abs(note - p.smoothed) > 0.06
         let patience = std.f64.max(mud.clamp((glide - 0.015) / 0.017, 0.0, 1.0), if in_motion { natural } else { 0.0 })
-        let hard_cross = if hard { 0.0055 } else { 0.009 }
+        let hard_cross = if hard { 0.0045 } else { 0.009 }
         let guard = if crossing { mud.lerp(hard_cross, 0.04, patience) } else { confirm / sr }
         let landed = std.f64.abs(note - p.smoothed) <= 0.1 && std.f64.abs(nearest - note) <= 0.12
         let swinging = natural > 0.8 && !plateau && !stable && std.f64.abs(note - p.key) < 1.85
@@ -654,7 +691,9 @@ impl mud.Plugin for PitchPlease {
         let connected = voiced && enabled && snap > 0.0
         let changed = connected && p.was_active > 0.0 && p.key != old_key
         if changed { p.transition_start = p.shift }
-        let eff_transition = if transition > 0.0 { transition } else if hard { 0.0045 } else { 0.0 }
+        // In Studio mode, zero-phase symmetric shift smoothing handles de-clicking without
+        // causal slew lag, and median pitch filtering eliminates boundary jitter.
+        let eff_transition = if transition > 0.0 { transition } else if mode == 2i64 { 0.0 } else if hard { 0.0045 } else { 0.0 }
         let step_size = 1.0 / std.f64.max(1.0, eff_transition * sr)
         p.transition_phase = if !connected || eff_transition <= 0.0 { 1.0 } else if changed { 0.0 } else { std.f64.min(1.0, p.transition_phase + step_size) }
         p.was_active = if connected { 1.0 } else { 0.0 }
@@ -665,7 +704,7 @@ impl mud.Plugin for PitchPlease {
         let response = glide * acquire * mud.lerp(mud.lerp(0.35, 0.13, quick), 1.0, mud.clamp((glide - 0.02) / 0.075, 0.0, 1.0))
         let release = if waiting { quick } else { unsettled * quick }
         let retune_raw = (response + protection * 0.045) * (1.0 - 0.89 * release) + held * (humanize / 100.0) * (humanize / 100.0) * 0.07
-        let min_slew = if transition > 0.0 { 0.0 } else { 0.00055 }
+        let min_slew = if transition > 0.0 || mode == 2i64 { 0.0 } else { 0.00055 }
         let retune = std.f64.max(retune_raw, min_slew)
         let focus = natural * (if plateau { 0.0 } else { 1.0 }) * 0.002 * (1.0 - 0.5 * quick)
         p.intent = mud.lerp(p.intent, pull, 1.0 - std.f64.exp(-1.0 / std.f64.max(0.001, sr * focus)))
@@ -683,7 +722,22 @@ impl mud.Plugin for PitchPlease {
         ctx.tap(4u64, cents_v, cents_v)
         ctx.tap(5u64, deviation_v, deviation_v)
 
-        // PSOLA / quadrature-fundamental resynthesis.
+        if mode == 2i64 {
+            let out = p.hq.process_studio(sr, hz, certainty, voiced, enabled, correction, transpose, formant, snap, power)
+            p.hq.sample_idx += 1i64
+            ctx.left = out.0
+            ctx.right = out.1
+            return
+        }
+        if mode == 1i64 {
+            let out = p.hq.process_low(sr, hz, certainty, voiced, enabled, correction, transpose, formant, snap, power)
+            p.hq.sample_idx += 1i64
+            ctx.left = out.0
+            ctx.right = out.1
+            return
+        }
+
+        // Mode 0 (Live, 0 samples latency): Causal PSOLA / quadrature-fundamental resynthesis.
         let ratio = ratio_for(mud.clamp(correction + transpose, -12.0, 12.0))
         let local_shift = mud.clamp((1.4 - std.f64.abs(correction + transpose)) / 0.65, 0.0, 1.0)
         let color_rate = ratio_for(formant) + (ratio - 1.0) * local_shift
@@ -719,8 +773,8 @@ impl mud.Plugin for PitchPlease {
         let prior = p.real * std.f64.cos(angle * p.left_age) + p.quad * std.f64.sin(angle * p.left_age)
         let following = p.real * std.f64.cos(angle * p.right_age) + p.quad * std.f64.sin(angle * p.right_age)
 
-        let a = read_lagrange(p.source, p.curvature, p.left_age, recent_slope)
-        let b = read_lagrange(p.source, p.curvature, p.right_age, recent_slope)
+        let a = read_lagrange(mut p.source, mut p.curvature, p.left_age, recent_slope)
+        let b = read_lagrange(mut p.source, mut p.curvature, p.right_age, recent_slope)
         let xfade = p.phase * p.phase * (3.0 - 2.0 * p.phase)
         let texture = mud.lerp(a - prior, b - following, xfade)
         let corr_raw = fundamental + mud.lerp(texture, clean - p.real, p.breath)

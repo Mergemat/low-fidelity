@@ -136,5 +136,44 @@
       {"start": 1.045, "end": 1.055, "expect": {"rms": [49, 54]}},
       {"start": 1.11, "end": 1.4, "expect": {"rms": [99, 101]}}
     ]
+  },
+  {
+    "name": "Live mode reports zero latency",
+    "signal": "sine", "freq": 432, "seconds": 0.8, "rate": 48000,
+    "set": ["mode=Live"],
+    "expect": {"latency_samples": [0, 0], "faults": [0, 0]}
+  },
+  {
+    "name": "Low Latency mode reports 12 ms latency and locks flat A4 cleanly",
+    "signal": "sine", "freq": 432, "seconds": 1.8, "rate": 48000, "block": 97,
+    "set": ["mode=Low Latency", "glide=0"],
+    "expect": {"latency_samples": [576, 576], "faults": [0, 0]},
+    "windows": [{"start": 0.5, "end": 1.8, "bands": [{"hz": [394, 486], "outside_db": [-300, -45]}]}]
+  },
+  {
+    "name": "Low Latency mode leaves unvoiced noise untouched",
+    "signal": "stereo-noise", "seconds": 1.5, "rate": 48000, "tap": "cents",
+    "set": ["mode=Low Latency", "glide=0"],
+    "expect": {"latency_samples": [576, 576], "faults": [0, 0], "peak": [0, 0]}
+  },
+  {
+    "name": "Studio mode reports 50 ms latency and locks flat A4 cleanly",
+    "signal": "sine", "freq": 432, "seconds": 1.8, "rate": 48000, "block": 97,
+    "set": ["mode=Studio", "glide=0"],
+    "expect": {"latency_samples": [2400, 2400], "faults": [0, 0]},
+    "windows": [{"start": 0.5, "end": 1.8, "bands": [{"hz": [394, 486], "outside_db": [-300, -45]}]}]
+  },
+  {
+    "name": "Studio mode locks sharp A4 cleanly at 96 kHz",
+    "signal": "sine", "freq": 452, "seconds": 1.8, "rate": 96000, "block": 31,
+    "set": ["mode=Studio", "glide=0"],
+    "expect": {"latency_samples": [4800, 4800], "faults": [0, 0]},
+    "windows": [{"start": 0.5, "end": 1.8, "bands": [{"hz": [350, 520], "outside_db": [-300, -45]}]}]
+  },
+  {
+    "name": "Studio mode leaves unvoiced noise untouched",
+    "signal": "stereo-noise", "seconds": 1.5, "rate": 48000, "tap": "cents",
+    "set": ["mode=Studio", "glide=0"],
+    "expect": {"latency_samples": [2400, 2400], "faults": [0, 0], "peak": [0, 0]}
   }
 ]
